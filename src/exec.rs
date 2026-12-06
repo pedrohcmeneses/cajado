@@ -41,7 +41,7 @@ pub fn run(action: &Action) -> Result<String, String> {
             send(&t, text).map(|_| format!("Sessão acordada em {t} e mensagem enviada"))
         }
         // Copiar, formulário, recarregar e escrever são tratados na própria interface.
-        Action::Copy(_) | Action::Form { .. } | Action::Reload | Action::Compose => Ok(String::new()),
+        Action::Copy(_) | Action::Form { .. } | Action::Reload | Action::Settings | Action::Compose => Ok(String::new()),
     }
 }
 

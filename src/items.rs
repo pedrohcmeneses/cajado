@@ -29,13 +29,14 @@ impl Kind {
     }
     pub fn order(self) -> usize {
         match self {
+            // Ordem escolhida nas configurações (group_order); "Criar" sempre primeiro.
             Kind::Create => 0,
-            Kind::Agent => 1,
-            Kind::Hibernated => 2,
-            Kind::Space => 3,
-            Kind::Tab => 4,
-            Kind::Recent => 5,
-            Kind::Command => 6,
+            Kind::Agent => crate::config::get().group_pos("agents"),
+            Kind::Hibernated => crate::config::get().group_pos("hibernated"),
+            Kind::Space => crate::config::get().group_pos("spaces"),
+            Kind::Tab => crate::config::get().group_pos("tabs"),
+            Kind::Recent => crate::config::get().group_pos("recent"),
+            Kind::Command => crate::config::get().group_pos("commands"),
         }
     }
 }
@@ -96,6 +97,8 @@ pub enum Action {
     Form { cmd: String, about: String, fields: Vec<FormField> },
     /// Relê o estado do Herdr.
     Reload,
+    /// Abre a tela de configurações.
+    Settings,
     /// Abre a prévia já com a caixa de mensagem (terminal vivo ou hibernada).
     Compose,
     /// `hc send <t> <texto>`: cola o texto na sessão e dá Enter.
@@ -141,8 +144,10 @@ fn in_claude_space(snap: &Snapshot, mut v: Value) -> Value {
     v
 }
 
-/// O comando que abre o Claude Code sem pedir permissões.
-pub const CLAUDE_BYPASS: [&str; 2] = ["claude", "--dangerously-skip-permissions"];
+/// Cor da etiqueta do modo de abrir o Claude (YOLO em destaque).
+fn mode_accent(cfg: &crate::config::Config) -> Accent {
+    if cfg.is_yolo() { Accent::Love } else { Accent::Foam }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
@@ -175,8 +180,8 @@ impl ActionDef {
         let label = label.into();
         Self { busy: format!("{label}…"), label, action, close_after: true, raise: false, confirm: false, tone: Tone::Normal, help: String::new() }
     }
-    fn help(mut self, h: &str) -> Self {
-        self.help = h.to_string();
+    fn help(mut self, h: impl AsRef<str>) -> Self {
+        self.help = h.as_ref().to_string();
         self
     }
     /// A frase que explica a ação.
@@ -188,6 +193,7 @@ impl ActionDef {
             Action::Copy(_) => "Copia para a área de transferência; o launcher fica aberto.".into(),
             Action::Form { .. } => "Abre um formulário para preencher antes de rodar.".into(),
             Action::Reload => "Lê de novo o estado do Herdr.".into(),
+            Action::Settings => "Abre as configurações do Cajado.".into(),
             Action::Compose => "Abre a prévia da sessão com a caixa de mensagem; Enter envia.".into(),
             _ => {
                 let mut h = String::new();
@@ -294,6 +300,9 @@ fn go_tab(space: &str, tab: &str) -> Action {
 }
 
 pub fn build(snap: &Snapshot) -> Vec<Item> {
+    let cfg = crate::config::get();
+    let alt = cfg.alt_mode();
+    let argv_text = serde_json::to_string(&cfg.claude_argv()).unwrap_or_default();
     let mut items = Vec::new();
 
     // ---- Sessões hibernadas ------------------------------------------------------------------
@@ -457,13 +466,13 @@ pub fn build(snap: &Snapshot) -> Vec<Item> {
             actions: vec![
                 ActionDef::new("Abrir este space no Herdr", do_("space.select", json!({"id": s.id}))).raise().help("Leva o Herdr até este space e fecha o launcher."),
                 ActionDef::new("Nova tab aqui", do_("tab.new", json!({"space": s.id, "folder": s.folder}))).raise(),
-                ActionDef::new("Nova tab com Claude (sem pedir permissões)", do_("tab.new", json!({"space": s.id, "folder": s.folder, "argv": CLAUDE_BYPASS}))).raise()
-                    .help("Abre o Claude Code com --dangerously-skip-permissions na pasta deste space."),
-                ActionDef::new("Nova tab com Claude (pede permissões)", do_("tab.new", json!({"space": s.id, "folder": s.folder, "argv": ["claude"]}))).raise(),
+                ActionDef::new(format!("Nova tab com Claude ({})", cfg.mode_desc()), do_("tab.new", json!({"space": s.id, "folder": s.folder, "argv": cfg.claude_argv()}))).raise()
+                    .help(format!("Abre `{}` na pasta deste space.", cfg.claude_argv().join(" "))),
+                ActionDef::new(format!("Nova tab com Claude ({})", alt.1), do_("tab.new", json!({"space": s.id, "folder": s.folder, "argv": crate::config::argv_for(alt.0)}))).raise(),
                 ActionDef::new("Nova tab com Claude e tarefa…", form_simple(
                     "tab.new",
                     "Abre uma tab com o Claude já recebendo a primeira mensagem.",
-                    &[("space", false, s.id.clone()), ("name", false, String::new()), ("folder", false, s.folder.clone()), ("argv", false, "[\"claude\", \"--dangerously-skip-permissions\"]".into()), ("task", true, String::new())],
+                    &[("space", false, s.id.clone()), ("name", false, String::new()), ("folder", false, s.folder.clone()), ("argv", false, argv_text.clone()), ("task", true, String::new())],
                 )),
                 ActionDef::new("Renomear space…", form_simple("space.rename", "Novo nome do space.", &[("id", false, s.id.clone()), ("name", true, s.name.clone())])),
                 ActionDef::new("Mover para a posição…", form_simple("space.move", "Posição na lista (1 = primeiro).", &[("id", true, s.id.clone()), ("index", true, String::new())])),
@@ -579,32 +588,32 @@ pub fn build(snap: &Snapshot) -> Vec<Item> {
     let target_folder = target.map(|x| x.folder.clone()).unwrap_or_default();
     let focused = snap.spaces.iter().find(|x| snap.focused_space.as_deref() == Some(&x.id));
     let mut new_actions = vec![
-        ActionDef::new(format!("Abrir Claude em {target_name}"), do_("tab.new", in_claude_space(snap, json!({"argv": CLAUDE_BYPASS}))))
+        ActionDef::new(format!("Abrir Claude em {target_name}"), do_("tab.new", in_claude_space(snap, json!({"argv": cfg.claude_argv()}))))
             .raise()
-            .help("Abre o Claude Code com --dangerously-skip-permissions numa tab nova deste space."),
+            .help(format!("Abre `{}` numa tab nova deste space.", cfg.claude_argv().join(" "))),
     ];
     if let Some(f) = focused.filter(|f| target.map(|t| t.id != f.id).unwrap_or(false)) {
         new_actions.push(
-            ActionDef::new(format!("Abrir Claude no space da tela ({})", f.name), do_("tab.new", json!({"space": f.id, "folder": f.folder, "argv": CLAUDE_BYPASS})))
+            ActionDef::new(format!("Abrir Claude no space da tela ({})", f.name), do_("tab.new", json!({"space": f.id, "folder": f.folder, "argv": cfg.claude_argv()})))
                 .raise()
                 .help("Abre no space que está na tela, em vez do padrão."),
         );
     }
     new_actions.push(ActionDef::new("Abrir com tarefa e pasta…", form_simple(
         "tab.new",
-        "Abre o Claude Code sem pedir permissões, já com a primeira mensagem.",
-        &[("name", false, String::new()), ("space", false, target.map(|x| x.id.clone()).unwrap_or_default()), ("folder", false, target_folder.clone()), ("argv", false, "[\"claude\", \"--dangerously-skip-permissions\"]".into()), ("task", true, String::new())],
+        "Abre o Claude Code já com a primeira mensagem.",
+        &[("name", false, String::new()), ("space", false, target.map(|x| x.id.clone()).unwrap_or_default()), ("folder", false, target_folder.clone()), ("argv", false, argv_text.clone()), ("task", true, String::new())],
     )));
     items.push(Item {
         kind: Kind::Create,
         badge: Badge::Plus,
-        title: "Novo Claude sem pedir permissões".into(),
-        subtitle: format!("Nova tab em {target_name} com claude --dangerously-skip-permissions (digite a tarefa na busca para já mandá-la)"),
-        keywords: "claude code dangerously skip permissions bypass yolo novo abrir iniciar sessao orquestrador".into(),
-        accessory: Some(("sem permissões".into(), Accent::Love)),
+        title: format!("Novo Claude ({})", cfg.mode_desc()),
+        subtitle: format!("Nova tab em {target_name} com {} (digite a tarefa na busca para já mandá-la)", cfg.claude_argv().join(" ")),
+        keywords: "claude code dangerously skip permissions bypass yolo plano novo abrir iniciar sessao orquestrador".into(),
+        accessory: Some((cfg.mode_tag().into(), mode_accent(&cfg))),
         actions: new_actions,
         boost: 30,
-        preview: Preview::Text(format!("Abre uma tab nova em {target_name}\n{}\nrodando:\n\n  claude --dangerously-skip-permissions\n\nO outro space (o da tela) fica em {}.\nDica: digite a tarefa na busca e escolha “Claude com a tarefa …” para ela já chegar como primeira mensagem.", short_path(&target_folder), key("K"))),
+        preview: Preview::Text(format!("Abre uma tab nova em {target_name}\n{}\nrodando:\n\n  {}\n\nO outro space (o da tela) fica em {}.\nDica: digite a tarefa na busca e escolha “Claude com a tarefa …” para ela já chegar como primeira mensagem.\nO modo de abrir muda na engrenagem ({}).", short_path(&target_folder), cfg.claude_argv().join(" "), key("K"), key(","))),
     });
 
     // Recarregar
@@ -616,6 +625,19 @@ pub fn build(snap: &Snapshot) -> Vec<Item> {
         keywords: "atualizar recarregar refresh".into(),
         accessory: Some((key("R"), Accent::Muted)),
         actions: vec![ActionDef::new("Recarregar", Action::Reload).stay()],
+        boost: 0,
+        preview: Preview::Text(String::new()),
+    });
+
+    // Configurações
+    items.push(Item {
+        kind: Kind::Command,
+        badge: Badge::Command,
+        title: "Configurações do Cajado".into(),
+        subtitle: format!("Atalho Hyper+{}, modo de abrir o Claude ({}), ordem da lista, space padrão", cfg.key_label(), cfg.mode_tag()),
+        keywords: "configuracoes ajustes preferencias opcoes settings atalho tecla modo yolo plano permissoes ordem space padrao titulo".into(),
+        accessory: Some((key(","), Accent::Muted)),
+        actions: vec![ActionDef::new("Abrir configurações", Action::Settings).stay()],
         boost: 0,
         preview: Preview::Text(String::new()),
     });
@@ -635,6 +657,8 @@ pub fn create_items(query: &str, snap: &Snapshot) -> Vec<Item> {
     if q.is_empty() {
         return vec![];
     }
+    let cfg = crate::config::get();
+    let alt = cfg.alt_mode();
     let folder = snap
         .spaces
         .iter()
@@ -653,17 +677,17 @@ pub fn create_items(query: &str, snap: &Snapshot) -> Vec<Item> {
             kind: Kind::Create,
             badge: Badge::Plus,
             title: format!("Claude com a tarefa “{q}”"),
-            subtitle: format!("Nova tab em {target_name}, sem pedir permissões, já recebendo o texto"),
+            subtitle: format!("Nova tab em {target_name}, {}, já recebendo o texto", cfg.mode_desc()),
             keywords: String::new(),
-            accessory: Some(("sem permissões".into(), Accent::Love)),
+            accessory: Some((cfg.mode_tag().into(), mode_accent(&cfg))),
             actions: vec![
-                ActionDef::new("Abrir Claude com a tarefa", do_("tab.new", in_default(json!({"argv": CLAUDE_BYPASS, "task": q})))).raise()
-                    .help("Abre o Claude Code com --dangerously-skip-permissions e manda o texto como primeira mensagem."),
-                ActionDef::new("Abrir em segundo plano (sem trocar de tela)", do_("tab.new", in_default(json!({"argv": CLAUDE_BYPASS, "task": q, "focus": false})))).stay()
+                ActionDef::new("Abrir Claude com a tarefa", do_("tab.new", in_default(json!({"argv": cfg.claude_argv(), "task": q})))).raise()
+                    .help(format!("Abre `{}` e manda o texto como primeira mensagem.", cfg.claude_argv().join(" "))),
+                ActionDef::new("Abrir em segundo plano (sem trocar de tela)", do_("tab.new", in_default(json!({"argv": cfg.claude_argv(), "task": q, "focus": false})))).stay()
                     .help("Cria a tab no fim do space e você continua onde está."),
-                ActionDef::new("Abrir no space da tela", do_("tab.new", with_folder(json!({"argv": CLAUDE_BYPASS, "task": q})))).raise()
+                ActionDef::new("Abrir no space da tela", do_("tab.new", with_folder(json!({"argv": cfg.claude_argv(), "task": q})))).raise()
                     .help("Abre no space que está na tela, em vez do padrão."),
-                ActionDef::new("Abrir pedindo permissões", do_("tab.new", in_default(json!({"argv": ["claude"], "task": q})))).raise(),
+                ActionDef::new(format!("Abrir {}", alt.1), do_("tab.new", in_default(json!({"argv": crate::config::argv_for(alt.0), "task": q})))).raise(),
             ],
             boost: 0,
             preview: Preview::Text(String::new()),
@@ -672,13 +696,13 @@ pub fn create_items(query: &str, snap: &Snapshot) -> Vec<Item> {
             kind: Kind::Create,
             badge: Badge::Plus,
             title: format!("Nova tab “{q}” com Claude"),
-            subtitle: format!("No space da tela, sem pedir permissões ({} para as outras opções)", key("K")),
+            subtitle: format!("No space da tela, {} ({} para as outras opções)", cfg.mode_desc(), key("K")),
             keywords: String::new(),
             accessory: None,
             actions: vec![
-                ActionDef::new("Criar tab com Claude (sem pedir permissões)", do_("tab.new", with_folder(json!({"name": q, "argv": CLAUDE_BYPASS})))).raise()
-                    .help("Abre o Claude Code com --dangerously-skip-permissions numa tab com esse nome."),
-                ActionDef::new("Criar tab com Claude (pede permissões)", do_("tab.new", with_folder(json!({"name": q, "argv": ["claude"]})))).raise(),
+                ActionDef::new(format!("Criar tab com Claude ({})", cfg.mode_desc()), do_("tab.new", with_folder(json!({"name": q, "argv": cfg.claude_argv()})))).raise()
+                    .help(format!("Abre `{}` numa tab com esse nome.", cfg.claude_argv().join(" "))),
+                ActionDef::new(format!("Criar tab com Claude ({})", alt.1), do_("tab.new", with_folder(json!({"name": q, "argv": crate::config::argv_for(alt.0)})))).raise(),
                 ActionDef::new("Criar tab vazia", do_("tab.new", with_folder(json!({"name": q})))).raise(),
             ],
             boost: 0,
@@ -693,7 +717,7 @@ pub fn create_items(query: &str, snap: &Snapshot) -> Vec<Item> {
             accessory: None,
             actions: vec![
                 ActionDef::new("Criar space", do_("space.new", json!({"name": q}))).raise(),
-                ActionDef::new("Criar space com Claude (sem pedir permissões)", do_("space.new", json!({"name": q, "argv": CLAUDE_BYPASS}))).raise(),
+                ActionDef::new(format!("Criar space com Claude ({})", cfg.mode_desc()), do_("space.new", json!({"name": q, "argv": cfg.claude_argv()}))).raise(),
                 ActionDef::new("Criar space escolhendo a pasta…", form_simple(
                     "space.new",
                     "Cria um space novo.",

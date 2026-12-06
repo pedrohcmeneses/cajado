@@ -1,5 +1,8 @@
 {
   "default_space": "Orquestrador",
+  "claude_mode": "yolo",
+  "group_order": ["agents", "hibernated", "spaces", "tabs", "recent", "commands"],
+  "shortcut_key": "quote",
   "auto_title": true,
   "title_model": "haiku",
   "ssh_host": "omarchy"

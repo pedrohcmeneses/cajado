@@ -50,17 +50,26 @@ Detalhes e teclas já verificadas: [atalho/LEIA-ME.md](atalho/LEIA-ME.md).
 
 ## Configuração
 
-Opcional, em `~/.config/cajado/config.json` (ou no caminho de `$CAJADO_CONFIG`). Modelo em
-[`config.exemplo.json`](config.exemplo.json):
+![Configurações](docs/cajado-configuracoes.png)
+
+A engrenagem no canto da janela (ou ⌘, / ctrl ,) abre as configurações: a tecla do atalho, como o
+Claude novo abre, o space padrão, a ordem dos grupos e o título automático. Elas ficam em
+`~/.config/cajado/config.json` (ou no caminho de `$CAJADO_CONFIG`), que também pode ser editado à
+mão. Modelo em [`config.exemplo.json`](config.exemplo.json):
 
 | chave | padrão | o que faz |
 |---|---|---|
+| `shortcut_key` | `"quote"` | tecla do Hyper+tecla: `quote`, `return_or_enter`, `open_bracket`, `close_bracket`, `grave_accent_and_tilde` |
+| `claude_mode` | `"ask"` | como o Claude novo abre: `yolo` (`--dangerously-skip-permissions`), `accept_edits`, `plan` ou `ask` |
 | `default_space` | `""` | space onde um Claude novo abre (nome ou pasta); vazio = o space da tela |
+| `group_order` | agentes, hibernadas, spaces, tabs, recentes, comandos | ordem dos grupos na lista |
 | `auto_title` | `true` | dar título pelo assunto à tab nova com tarefa |
 | `title_model` | `"haiku"` | modelo do Claude que escreve esse título |
 | `ssh_host` | ausente | segunda máquina que o `atualizar.sh` também atualiza por ssh |
 
-`cajado --check` mostra qual arquivo foi lido e onde um Claude novo vai abrir.
+`cajado --check` mostra qual arquivo foi lido e onde um Claude novo vai abrir. Trocar a tecla pela
+engrenagem refaz a regra do Karabiner (macOS) ou recarrega o Hyprland (Linux, que lê
+`shortcut_key` em `omarchy/cajado.lua`).
 
 ## Manutenção em duas máquinas
 

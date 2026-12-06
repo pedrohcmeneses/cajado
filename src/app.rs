@@ -51,6 +51,42 @@ enum Mode {
     Actions { sel: usize, filter: String },
     Form { def: ActionDef, cmd: String, about: String, fields: Vec<FormField>, focus: usize, first: bool },
     Preview(PreviewState),
+    Settings(SettingsState),
+}
+
+/// Tela de configurações: um rascunho editado, salvo só com ⌘S (ou o botão).
+struct SettingsState {
+    draft: crate::config::Config,
+    original: crate::config::Config,
+    msg: Option<(String, bool)>,
+}
+
+impl SettingsState {
+    fn new() -> Self {
+        let c = crate::config::get();
+        let mut draft = c.clone();
+        draft.group_order = ordered_groups(&c);
+        SettingsState { draft, original: c, msg: None }
+    }
+}
+
+/// Os grupos na ordem atual, completos.
+fn ordered_groups(c: &crate::config::Config) -> Vec<String> {
+    let mut g: Vec<&str> = crate::config::GROUPS.to_vec();
+    g.sort_by_key(|x| c.group_pos(x));
+    g.into_iter().map(String::from).collect()
+}
+
+fn group_label(g: &str) -> &'static str {
+    match g {
+        "agents" => "Agentes e terminais",
+        "hibernated" => "Sessões hibernadas",
+        "spaces" => "Spaces",
+        "tabs" => "Tabs",
+        "recent" => "Spaces recentes",
+        "commands" => "Comandos",
+        _ => "?",
+    }
 }
 
 struct PreviewState {
@@ -106,6 +142,7 @@ pub struct Preset {
     pub actions: bool,
     pub form: Option<String>,
     pub preview: bool,
+    pub settings: bool,
 }
 
 pub struct Shot {
@@ -198,6 +235,9 @@ impl LauncherApp {
         app.preview_on_start = preset.preview;
         if preset.actions {
             app.mode = Mode::Actions { sel: 0, filter: String::new() };
+        }
+        if preset.settings {
+            app.mode = Mode::Settings(SettingsState::new());
         }
         app
     }
@@ -430,6 +470,10 @@ impl LauncherApp {
                 self.mode = Mode::List;
                 return;
             }
+            Action::Settings => {
+                self.mode = Mode::Settings(SettingsState::new());
+                return;
+            }
             Action::Compose => {
                 if let Some(it) = self.selected_item().cloned() {
                     self.mode = Mode::Preview(PreviewState::new(it));
@@ -526,6 +570,10 @@ impl LauncherApp {
                     self.mode = Mode::Actions { sel: 0, filter: String::new() };
                     return;
                 }
+                if consume(Modifiers::COMMAND, Key::Comma) {
+                    self.mode = Mode::Settings(SettingsState::new());
+                    return;
+                }
                 let alt = consume(Modifiers::COMMAND, Key::Enter);
                 let enter = consume(Modifiers::NONE, Key::Enter);
                 if enter || alt {
@@ -548,6 +596,15 @@ impl LauncherApp {
                     } else {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
+                }
+            }
+            Mode::Settings(_) => {
+                if consume(Modifiers::NONE, Key::Escape) {
+                    self.mode = Mode::List;
+                    return;
+                }
+                if consume(Modifiers::COMMAND, Key::S) || consume(Modifiers::COMMAND, Key::Enter) {
+                    self.save_settings();
                 }
             }
             Mode::Preview(p) => {
@@ -747,6 +804,7 @@ impl eframe::App for LauncherApp {
 
         match &self.mode {
             Mode::Form { .. } => self.draw_form(ui, body_rect),
+            Mode::Settings(_) => self.draw_settings(ui, body_rect),
             Mode::Preview(_) => {
                 let split = body_rect.min.x + (body_rect.width() * 0.38).round();
                 let left = Rect::from_min_max(body_rect.min, Pos2::new(split, body_rect.max.y));
@@ -785,6 +843,13 @@ impl LauncherApp {
 
         let chip_w = 0.0;
         let edit_rect = Rect::from_min_max(Pos2::new(rect.min.x + 52.0, rect.min.y + 14.0), Pos2::new(rect.max.x - 20.0 - chip_w, rect.max.y - 14.0));
+        if matches!(self.mode, Mode::Settings(_)) {
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(edit_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            child.label(egui::RichText::new("Configurações").font(FontId::proportional(21.0)).color(TEXT));
+            child.add_space(10.0);
+            child.label(egui::RichText::new(crate::config::path().display().to_string().replace(&crate::model::home().display().to_string(), "~")).font(FontId::monospace(13.0)).color(MUTED));
+            return;
+        }
         let in_form = matches!(self.mode, Mode::Form { .. });
         let in_actions = matches!(self.mode, Mode::Actions { .. });
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(edit_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
@@ -823,6 +888,22 @@ impl LauncherApp {
 
     fn draw_scopes(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let p = ui.painter().clone();
+        if matches!(self.mode, Mode::Settings(_)) {
+            p.text(Pos2::new(rect.min.x + 24.0, rect.center().y), Align2::LEFT_CENTER, "Mude o que quiser e salve. Nada vale antes de salvar.", FontId::proportional(13.0), SUBTLE);
+            return;
+        }
+        // engrenagem à direita: abre as configurações
+        let gear = Rect::from_center_size(Pos2::new(rect.max.x - 28.0, rect.center().y), Vec2::splat(26.0));
+        let gresp = ui.interact(gear, Id::new("engrenagem"), Sense::click()).on_hover_text(format!("Configurações ({})", crate::model::key(",")));
+        if gresp.hovered() {
+            p.rect_filled(gear, CornerRadius::same(13), OVERLAY);
+        }
+        draw_gear(&p, gear.center(), if gresp.hovered() { TEXT } else { SUBTLE });
+        if gresp.clicked() {
+            self.mode = Mode::Settings(SettingsState::new());
+            return;
+        }
+        let rect = Rect::from_min_max(rect.min, Pos2::new(gear.min.x - 4.0, rect.max.y));
         let mut x = rect.min.x + 16.0;
         let y = rect.center().y;
         for (i, sc) in Scope::ALL.iter().enumerate() {
@@ -1166,6 +1247,149 @@ impl LauncherApp {
         }
     }
 
+    fn save_settings(&mut self) {
+        let Mode::Settings(st) = &mut self.mode else { return };
+        if st.draft == st.original {
+            self.mode = Mode::List;
+            self.toast = Some(("Nada mudou".into(), true, Instant::now()));
+            return;
+        }
+        if self.demo {
+            st.msg = Some(("Demonstração: nada foi salvo".into(), true));
+            return;
+        }
+        let (draft, orig) = (st.draft.clone(), st.original.clone());
+        if let Err(e) = crate::config::save(&draft) {
+            st.msg = Some((e, false));
+            return;
+        }
+        let mut msg = "Configurações salvas".to_string();
+        let mut ok = true;
+        if draft.shortcut_key != orig.shortcut_key {
+            match crate::config::apply_shortcut(&draft.shortcut_key) {
+                Ok(m) => msg = format!("{msg}; {m}"),
+                Err(e) => {
+                    msg = format!("{msg}, mas o atalho não mudou: {e}");
+                    ok = false;
+                }
+            }
+        }
+        self.set_snapshot(self.snap.clone());
+        self.mode = Mode::List;
+        self.selected = 0;
+        self.toast = Some((msg, ok, Instant::now()));
+    }
+
+    fn draw_settings(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let Mode::Settings(st) = &mut self.mode else { return };
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(24.0, 12.0))));
+        let (mut save, mut cancel) = (false, false);
+        let head = |ui: &mut egui::Ui, t: &str| {
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new(t).font(FontId::new(14.0, FontFamily::Name("bold".into()))).color(TEXT));
+        };
+        let note = |ui: &mut egui::Ui, t: &str| {
+            ui.label(egui::RichText::new(t).font(FontId::proportional(12.5)).color(MUTED));
+        };
+        let chip = |ui: &mut egui::Ui, label: &str, on: bool| -> egui::Response {
+            let font = FontId::proportional(13.5);
+            let g = ui.painter().layout_no_wrap(label.to_string(), font.clone(), if on { BASE } else { TEXT });
+            let (r, resp) = ui.allocate_exact_size(Vec2::new(g.size().x + 22.0, 28.0), Sense::click());
+            let fill = if on { IRIS } else if resp.hovered() { OVERLAY } else { SURFACE };
+            ui.painter().rect_filled(r, CornerRadius::same(14), fill);
+            ui.painter().galley(Pos2::new(r.min.x + 11.0, r.center().y - g.size().y / 2.0), g, TEXT);
+            resp
+        };
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut child, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+
+            head(ui, "Atalho para abrir e fechar");
+            ui.horizontal(|ui| {
+                ui.set_min_height(30.0);
+                ui.label(egui::RichText::new("Hyper +").font(FontId::proportional(13.5)).color(SUBTLE));
+                for (k, l) in crate::config::KEYS {
+                    if chip(ui, l, st.draft.shortcut_key == k).clicked() {
+                        st.draft.shortcut_key = k.into();
+                    }
+                }
+            });
+            note(ui, if cfg!(target_os = "macos") {
+                "Hyper é o Caps Lock (Karabiner). Ao salvar, a regra do Karabiner muda sozinha."
+            } else {
+                "Hyper é o Caps Lock (keyd). Ao salvar, o Hyprland recarrega com a tecla nova."
+            });
+
+            head(ui, "Como o Claude novo abre");
+            ui.horizontal(|ui| {
+                ui.set_min_height(30.0);
+                for (m, tag, _) in crate::config::MODES {
+                    if chip(ui, tag, st.draft.claude_mode == m).clicked() {
+                        st.draft.claude_mode = m.into();
+                    }
+                }
+            });
+            note(ui, &format!("Roda: {}   ·   a outra opção fica no menu de ações ({})", st.draft.claude_argv().join(" "), crate::model::key("K")));
+
+            head(ui, "Space onde o Claude novo abre");
+            ui.add(
+                egui::TextEdit::singleline(&mut st.draft.default_space)
+                    .hint_text(egui::RichText::new("vazio = o space que está na tela").color(MUTED))
+                    .font(FontId::proportional(14.0))
+                    .desired_width(320.0),
+            );
+            note(ui, "Nome ou pasta do space (basta uma palavra dele).");
+
+            head(ui, "Ordem dos grupos na lista");
+            let n = st.draft.group_order.len();
+            let mut swap: Option<(usize, usize)> = None;
+            for i in 0..n {
+                ui.horizontal(|ui| {
+                ui.set_min_height(30.0);
+                    ui.label(egui::RichText::new(format!("{}.", i + 1)).font(FontId::proportional(13.5)).color(MUTED));
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(200.0, 24.0), Sense::hover());
+                    ui.painter().text(Pos2::new(r.min.x, r.center().y), Align2::LEFT_CENTER, group_label(&st.draft.group_order[i]), FontId::proportional(14.0), TEXT);
+                    if ui.add_enabled(i > 0, egui::Button::new("subir").small()).clicked() {
+                        swap = Some((i, i - 1));
+                    }
+                    if ui.add_enabled(i + 1 < n, egui::Button::new("descer").small()).clicked() {
+                        swap = Some((i, i + 1));
+                    }
+                });
+            }
+            if let Some((a, b)) = swap {
+                st.draft.group_order.swap(a, b);
+            }
+            note(ui, "“Criar” fica sempre no topo quando a busca está vazia.");
+
+            head(ui, "Título das tabs novas");
+            ui.checkbox(&mut st.draft.auto_title, egui::RichText::new("Uma IA dá à tab o nome do assunto do pedido").font(FontId::proportional(14.0)).color(TEXT));
+            ui.horizontal(|ui| {
+                ui.set_min_height(30.0);
+                ui.label(egui::RichText::new("Modelo").font(FontId::proportional(13.5)).color(SUBTLE));
+                ui.add_enabled(st.draft.auto_title, egui::TextEdit::singleline(&mut st.draft.title_model).font(FontId::proportional(14.0)).desired_width(120.0));
+            });
+
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.set_min_height(30.0);
+                if chip(ui, &format!("Salvar  {}", crate::model::key("S")), true).clicked() {
+                    save = true;
+                }
+                if chip(ui, "Cancelar  esc", false).clicked() {
+                    cancel = true;
+                }
+            });
+            if let Some((m, ok)) = &st.msg {
+                ui.label(egui::RichText::new(m).font(FontId::proportional(13.0)).color(if *ok { FOAM } else { LOVE }));
+            }
+        });
+        if save {
+            self.save_settings();
+        } else if cancel {
+            self.mode = Mode::List;
+        }
+    }
+
     fn draw_form(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let Mode::Form { about, fields, focus, first, .. } = &mut self.mode else { return };
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(28.0, 16.0))));
@@ -1270,6 +1494,10 @@ impl LauncherApp {
                 }
                 hints.push(("Ações".into(), crate::model::key("K")));
             }
+            Mode::Settings(_) => {
+                hints.push(("Salvar".into(), crate::model::key("S")));
+                hints.push(("Voltar sem salvar".into(), "esc".into()));
+            }
             Mode::Form { .. } => {
                 hints.push(("Rodar".into(), "enter".into()));
                 hints.push(("Próximo campo".into(), "tab".into()));
@@ -1306,6 +1534,12 @@ impl LauncherApp {
                 }
             }
             Mode::Form { def, .. } => return def.help_text(),
+            Mode::Settings(st) => {
+                if let Some((m, _)) = &st.msg {
+                    return m.clone();
+                }
+                return if st.draft == st.original { "Nada mudou ainda".into() } else { "Há mudanças não salvas".into() };
+            }
             Mode::Preview(p) => {
                 let md = if p.is_markdown() { if p.raw { format!(" · {} formata", crate::model::key("M")) } else { format!(" · {} mostra cru", crate::model::key("M")) } } else { String::new() };
                 return match &p.item.preview {
@@ -1363,6 +1597,16 @@ impl LauncherApp {
             std::process::exit(1);
         }
     }
+}
+
+fn draw_gear(p: &egui::Painter, c: Pos2, color: Color32) {
+    for i in 0..8 {
+        let a = i as f32 * std::f32::consts::TAU / 8.0;
+        let d = Vec2::new(a.cos(), a.sin());
+        p.line_segment([c + d * 5.5, c + d * 8.5], Stroke::new(2.4, color));
+    }
+    p.circle_stroke(c, 5.5, Stroke::new(2.0, color));
+    p.circle_filled(c, 1.8, color);
 }
 
 fn field_hint(name: &str) -> Option<&'static str> {

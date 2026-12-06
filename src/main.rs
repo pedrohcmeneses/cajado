@@ -47,6 +47,7 @@ fn main() -> eframe::Result {
             }
             "--acoes" => preset.actions = true,
             "--previa" => preset.preview = true,
+            "--ajustes" => preset.settings = true,
             "--form" => {
                 preset.form = args.get(i + 1).cloned();
                 i += 1;
@@ -74,7 +75,7 @@ fn main() -> eframe::Result {
                 std::process::exit(ler(&alvo));
             }
             "-h" | "--help" => {
-                println!("cajado [--demo] [--screenshot arquivo.png] [--query texto] [--filtro nome] [--acoes] [--previa] [--check]");
+                println!("cajado [--demo] [--screenshot arquivo.png] [--query texto] [--filtro nome] [--acoes] [--previa] [--ajustes] [--check]");
                 return Ok(());
             }
             _ => {}
