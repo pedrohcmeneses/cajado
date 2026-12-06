@@ -1,0 +1,6 @@
+{
+  "default_space": "Orquestrador",
+  "auto_title": true,
+  "title_model": "haiku",
+  "ssh_host": "omarchy"
+}

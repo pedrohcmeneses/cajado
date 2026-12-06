@@ -1,0 +1,81 @@
+# Cajado
+
+Launcher no estilo Raycast para o Herdr-app: uma janela que abre por
+atalho, busca tudo o que está aberto (spaces, tabs, agentes e terminais, comandos) e age sem
+você trocar de tela. Escrito em Rust (eframe/egui), roda no macOS e no Linux (Wayland/X11).
+
+![Cajado](docs/cajado.png)
+
+## O que faz
+
+- **Busca única** em spaces, tabs, agentes, spaces recentes e os comandos do `herdr-app`.
+- **Prévia ao vivo** (Espaço): o que o terminal mostra agora, ou as últimas mensagens de uma
+  sessão hibernada. Markdown é reconhecido e desenhado (tabelas, listas, código); ⌘M mostra cru.
+- **Mandar mensagem** para uma sessão aberta direto da prévia, ou **interromper** o turno.
+- **Claude novo** com uma tarefa: digite o pedido e escolha "Claude com a tarefa". A tab nasce
+  sem nome e, em alguns segundos, uma IA dá a ela um título curto pelo assunto.
+- **Sessões hibernadas** (opcional, ver abaixo): listar, espiar, acordar e acordar já mandando
+  uma mensagem.
+- ⌘K abre todas as ações do item; Tab troca o filtro. Chamar o Cajado com a janela aberta fecha.
+
+![Prévia de uma sessão hibernada](docs/cajado-previa.png)
+
+## Requisitos
+
+- `herdr-app` e `hc` no `PATH` (o Herdr-app instalado e aberto).
+- Rust estável para compilar (`cargo build --release`).
+- Opcional: `claude` (Claude Code) para os títulos automáticos e para abrir sessões.
+- Opcional: `herdr-app-hibernar`, o script que hiberna e acorda sessões do Claude. Sem ele, o
+  grupo "Sessões hibernadas" fica vazio e as ações de hibernar não aparecem.
+
+## Instalar
+
+```sh
+cargo build --release
+ln -sf "$PWD/target/release/cajado" ~/.local/bin/cajado
+```
+
+Atalho global:
+
+- **macOS (Karabiner-Elements)**: `atalho/instalar.sh` cria Hyper+' (Caps Lock + aspa) e faz
+  backup do `karabiner.json` antes. `--tecla <nome>` escolhe outra tecla, `--remover` tira.
+  Sem Karabiner, `atalho/raycast-cajado.sh` é um Script Command do Raycast.
+- **Linux com Hyprland (config em Lua, como no Omarchy)**: `omarchy/cajado.lua` traz o atalho e
+  a regra da janela flutuante; ligue em `~/.config/hypr/` e carregue com
+  `pcall(require, "hypr.cajado")`. `omarchy/cajado.desktop` põe o Cajado na lista de apps
+  (troque `@HOME@` pela sua pasta pessoal). Em outro gerenciador, basta ligar uma tecla a `cajado` e
+  deixar a janela de classe `cajado` flutuando.
+
+Detalhes e teclas já verificadas: [atalho/LEIA-ME.md](atalho/LEIA-ME.md).
+
+## Configuração
+
+Opcional, em `~/.config/cajado/config.json` (ou no caminho de `$CAJADO_CONFIG`). Modelo em
+[`config.exemplo.json`](config.exemplo.json):
+
+| chave | padrão | o que faz |
+|---|---|---|
+| `default_space` | `""` | space onde um Claude novo abre (nome ou pasta); vazio = o space da tela |
+| `auto_title` | `true` | dar título pelo assunto à tab nova com tarefa |
+| `title_model` | `"haiku"` | modelo do Claude que escreve esse título |
+| `ssh_host` | ausente | segunda máquina que o `atualizar.sh` também atualiza por ssh |
+
+`cajado --check` mostra qual arquivo foi lido e onde um Claude novo vai abrir.
+
+## Manutenção em duas máquinas
+
+`./atualizar.sh` testa, compila e liga o binário neste computador. Com `ssh_host` definido, também
+copia o código para essa máquina, compila lá e liga o atalho do Hyprland.
+`--so-local` e `--so-remoto` fazem só um lado.
+
+## Desenvolvimento
+
+- `cargo test --release`: testes de unidade (markdown, títulos).
+- `cajado --demo --screenshot arquivo.png`: foto com dados de exemplo, sem tocar no Herdr real
+  (`--query`, `--filtro`, `--acoes`, `--previa` montam outros estados).
+- `tests/e2e.sh`: teste de ponta a ponta contra o Herdr-app real. Cria um space de teste em
+  segundo plano, roda as ações de verdade e fecha tudo no fim, sem mexer nos seus spaces.
+
+## Licença
+
+MIT. Veja [LICENSE](LICENSE).

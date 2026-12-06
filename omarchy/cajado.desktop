@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Cajado
+GenericName=Launcher do Herdr-App
+Comment=Launcher do Herdr-App (Hyper + aspa)
+Exec=@HOME@/.local/bin/cajado
+Icon=herdr-app
+Terminal=false
+Categories=Development;
+Keywords=herdr;launcher;
+StartupWMClass=cajado

@@ -1,0 +1,4 @@
+target/
+shots/
+*.bak*
+.DS_Store
