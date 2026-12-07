@@ -181,6 +181,9 @@ pub struct LauncherApp {
     /// Andou pela lista com as setas depois de digitar: o Espaço abre a prévia.
     navigating: bool,
     preview_on_start: bool,
+    /// Atalho de comando (Ctrl/⌘ + tecla) cuja tecla ainda está apertada: a repetição automática
+    /// dela não pode reaparecer como atalho nem como letra digitada (ver `swallow_repeats`).
+    held_cmd: Option<Key>,
 }
 
 impl LauncherApp {
@@ -209,6 +212,7 @@ impl LauncherApp {
             had_focus: false,
             shot,
             navigating: false,
+            held_cmd: None,
             preview_on_start: false,
         };
         if demo {
@@ -511,7 +515,40 @@ impl LauncherApp {
     // Teclado
     // ------------------------------------------------------------------------------------------
 
+    /// Segurar Ctrl+K (ou qualquer atalho de comando) faz o sistema repetir a tecla; no Linux a
+    /// repetição chega sem o Ctrl e vira "kkkk" no campo, ou alterna o menu aberto/fechado.
+    /// Enquanto a tecla do atalho estiver apertada, só o primeiro toque vale.
+    fn swallow_repeats(&mut self, ctx: &egui::Context) {
+        const SHORTCUT_KEYS: [Key; 12] = [
+            Key::K, Key::Comma, Key::M, Key::Y, Key::R, Key::S, Key::Enter,
+            Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5,
+        ];
+        let mut held = self.held_cmd;
+        ctx.input_mut(|i| {
+            for ev in &i.events {
+                if let egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } = ev {
+                    if modifiers.command && SHORTCUT_KEYS.contains(key) {
+                        held = Some(*key);
+                    }
+                }
+            }
+            if let Some(k) = held {
+                let letter = k.name();
+                i.events.retain(|ev| match ev {
+                    egui::Event::Key { key, repeat: true, .. } => *key != k,
+                    egui::Event::Text(t) => !(letter.len() == 1 && t.eq_ignore_ascii_case(letter)),
+                    _ => true,
+                });
+                if i.events.iter().any(|ev| matches!(ev, egui::Event::Key { key, pressed: false, .. } if *key == k)) {
+                    held = None;
+                }
+            }
+        });
+        self.held_cmd = held;
+    }
+
     fn keys(&mut self, ctx: &egui::Context) {
+        self.swallow_repeats(ctx);
         let consume = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
         match &mut self.mode {
             Mode::List => {
