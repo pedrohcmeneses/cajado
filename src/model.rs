@@ -178,7 +178,7 @@ pub fn run_json(name: &str, args: &[&str]) -> Result<Value, String> {
         let msg = if err.trim().is_empty() { text.trim().to_string() } else { err.trim().to_string() };
         return Err(format!("{name} {}: {}", args.join(" "), first_line(&msg)));
     }
-    serde_json::from_str(&text).map_err(|e| format!("{name} {}: JSON inválido ({e})", args.join(" ")))
+    serde_json::from_str(&text).map_err(|e| crate::tr!("{} {}: JSON inválido ({})", name, args.join(" "), e))
 }
 
 pub fn first_line(s: &str) -> String {
@@ -222,7 +222,7 @@ pub fn load_live() -> Snapshot {
         let b = sc.spawn(|| run_json("herdr-app", &["ls"]));
         let c = sc.spawn(|| run_json("herdr-app", &["status"]));
         let d = sc.spawn(|| run_json("hc", &["ls"]));
-        let j = |h: std::thread::ScopedJoinHandle<'_, Result<Value, String>>| h.join().unwrap_or_else(|_| Err("leitura falhou".into()));
+        let j = |h: std::thread::ScopedJoinHandle<'_, Result<Value, String>>| h.join().unwrap_or_else(|_| Err(crate::i18n::t("leitura falhou").into()));
         (j(a), j(b), j(c), j(d))
     });
 
@@ -233,7 +233,7 @@ pub fn load_live() -> Snapshot {
     }
     match ls {
         Ok(v) => parse_ls(&v, &mut snap),
-        Err(e) => snap.problems.push(format!("Janela do Herdr não respondeu ({e})")),
+        Err(e) => snap.problems.push(crate::tr!("Janela do Herdr não respondeu ({})", e)),
     }
     if let Ok(v) = status {
         snap.focused_space = s(&v, "space");
@@ -392,7 +392,7 @@ fn load_hibernated(snap: &mut Snapshot) {
     let v: Value = match serde_json::from_str(&text) {
         Ok(v) => v,
         Err(e) => {
-            snap.problems.push(format!("hibernadas.json ilegível: {e}"));
+            snap.problems.push(crate::tr!("hibernadas.json ilegível: {}", e));
             return;
         }
     };
@@ -409,7 +409,7 @@ fn load_hibernated(snap: &mut Snapshot) {
         let space_id = s(&e, "space");
         let tab_id = s(&e, "tab");
         snap.hibernated.push(Hibernated {
-            title: s(&e, "title").unwrap_or_else(|| "Sessão sem título".into()),
+            title: s(&e, "title").unwrap_or_else(|| crate::i18n::t("Sessão sem título").into()),
             cwd: s(&e, "cwd").unwrap_or_default(),
             desde: s(&e, "desde").unwrap_or_default(),
             ultima: s(&e, "ultima").unwrap_or_default(),
@@ -469,18 +469,18 @@ pub fn load_demo() -> Snapshot {
     };
     snap.spaces = vec![
         sp("sp1", "Orquestrador", "/Users/demo/Projetos/Orquestrador", 6, true),
-        sp("sp2", "Site pessoal", "/Users/demo/Projetos/site", 3, false),
-        sp("sp3", "Casa inteligente", "/Users/demo/Projetos/casa", 4, false),
-        sp("sp4", "Servidor", "/Users/demo/Projetos/servidor", 2, false),
-        sp("sp5", "Notas", "/Users/demo/Notas", 2, false),
+        sp("sp2", crate::i18n::t("Site pessoal"), "/Users/demo/Projetos/site", 3, false),
+        sp("sp3", crate::i18n::t("Casa inteligente"), "/Users/demo/Projetos/casa", 4, false),
+        sp("sp4", crate::i18n::t("Servidor"), "/Users/demo/Projetos/servidor", 2, false),
+        sp("sp5", crate::i18n::t("Notas"), "/Users/demo/Notas", 2, false),
     ];
     let tabs = [
-        ("tb1", "Planejamento da semana", "sp1", 1),
-        ("tb2", "Revisão de código", "sp1", 1),
-        ("tb3", "Página inicial", "sp2", 1),
-        ("tb4", "Automações da sala", "sp3", 0),
-        ("tb5", "Backups", "sp4", 1),
-        ("tb6", "Leituras", "sp5", 0),
+        ("tb1", crate::i18n::t("Planejamento da semana"), "sp1", 1),
+        ("tb2", crate::i18n::t("Revisão de código"), "sp1", 1),
+        ("tb3", crate::i18n::t("Página inicial"), "sp2", 1),
+        ("tb4", crate::i18n::t("Automações da sala"), "sp3", 0),
+        ("tb5", crate::i18n::t("Backups"), "sp4", 1),
+        ("tb6", crate::i18n::t("Leituras"), "sp5", 0),
     ];
     for (i, (id, name, sid, n)) in tabs.iter().enumerate() {
         let sname = snap.spaces.iter().find(|s| s.id == *sid).unwrap().name.clone();
@@ -511,10 +511,10 @@ pub fn load_demo() -> Snapshot {
         is_sub_agent: false,
     };
     snap.terminals = vec![
-        term("t12", "working", "claude-code", "sp1", "Orquestrador", "tb1", "Planejamento da semana"),
-        term("t15", "blocked", "claude-code", "sp1", "Orquestrador", "tb2", "Revisão de código"),
-        term("t21", "done", "claude-code", "sp2", "Site pessoal", "tb3", "Página inicial"),
-        term("t30", "idle", "zsh", "sp4", "Servidor", "tb5", "Backups"),
+        term("t12", "working", "claude-code", "sp1", "Orquestrador", "tb1", crate::i18n::t("Planejamento da semana")),
+        term("t15", "blocked", "claude-code", "sp1", "Orquestrador", "tb2", crate::i18n::t("Revisão de código")),
+        term("t21", "done", "claude-code", "sp2", crate::i18n::t("Site pessoal"), "tb3", crate::i18n::t("Página inicial")),
+        term("t30", "idle", "zsh", "sp4", crate::i18n::t("Servidor"), "tb5", crate::i18n::t("Backups")),
     ];
     let hib = |sess: &str, title: &str, sid: &str, sname: &str, tname: &str, desde: &str, at: i64, mb: f64| Hibernated {
         session: sess.into(),
@@ -532,12 +532,12 @@ pub fn load_demo() -> Snapshot {
         card_exists: Some(true),
     };
     snap.hibernated = vec![
-        hib("a1", "Migração do banco de notas", "sp1", "Orquestrador", "Planejamento da semana", "04/12 09:12", 9, 212.4),
-        hib("a2", "Ajuste das luzes da sala", "sp3", "Casa inteligente", "Automações da sala", "03/12 22:40", 8, 167.8),
-        hib("a3", "Lista de leituras de dezembro", "sp5", "Notas", "Leituras", "02/12 18:05", 7, 98.1),
-        hib("a4", "Rotina de backup noturno", "sp4", "Servidor", "Backups", "01/12 07:30", 6, 143.0),
+        hib("a1", crate::i18n::t("Migração do banco de notas"), "sp1", "Orquestrador", crate::i18n::t("Planejamento da semana"), "04/12 09:12", 9, 212.4),
+        hib("a2", crate::i18n::t("Ajuste das luzes da sala"), "sp3", crate::i18n::t("Casa inteligente"), crate::i18n::t("Automações da sala"), "03/12 22:40", 8, 167.8),
+        hib("a3", crate::i18n::t("Lista de leituras de dezembro"), "sp5", crate::i18n::t("Notas"), crate::i18n::t("Leituras"), "02/12 18:05", 7, 98.1),
+        hib("a4", crate::i18n::t("Rotina de backup noturno"), "sp4", crate::i18n::t("Servidor"), crate::i18n::t("Backups"), "01/12 07:30", 6, 143.0),
     ];
-    snap.recents = vec![Recent { name: "Rascunhos".into(), folder: "/Users/demo/Rascunhos".into() }];
+    snap.recents = vec![Recent { name: crate::i18n::t("Rascunhos").into(), folder: "/Users/demo/Rascunhos".into() }];
     let cmds = [
         ("space.new", vec![("name", false), ("folder", false), ("argv", false), ("focus", false)], "Make a space."),
         ("tab.new", vec![("name", false), ("space", false), ("argv", false), ("task", false)], "Make a tab in a space."),

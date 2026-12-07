@@ -212,7 +212,7 @@ pub fn show(ui: &mut egui::Ui, text: &str) {
             if i > 0 {
                 ui.add_space(8.0);
             }
-            let col = if who == "Você" { GOLD } else { IRIS };
+            let col = if who == crate::i18n::t("Você") { GOLD } else { IRIS };
             ui.label(egui::RichText::new(who).font(FontId::new(12.0, FontFamily::Name("bold".into()))).color(col));
             i += 1;
             continue;

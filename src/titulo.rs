@@ -8,10 +8,6 @@ use std::io::Read;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-const PEDIDO: &str = "Dê um título curto para uma aba de terminal: de 2 a 5 palavras, em português, \
-que diga o assunto deste pedido de forma fácil de entender. Sem aspas, sem emoji, sem ponto final. \
-Responda só o título.\n\nPedido:\n";
-
 /// Dispara o processo que dá o título, sem esperar por ele.
 pub fn spawn(tab: &str, task: &str) {
     let Ok(exe) = std::env::current_exe() else { return };
@@ -48,7 +44,7 @@ fn tab_name(tab: &str) -> Option<String> {
 pub fn tidy(raw: &str) -> Option<String> {
     let line = raw.lines().map(str::trim).find(|l| !l.is_empty())?;
     let mut t = line.trim_start_matches(|c| c == '#' || c == '*' || c == '-' || c == ' ').to_string();
-    for p in ["Título:", "Titulo:", "título:", "titulo:"] {
+    for p in ["Título:", "Titulo:", "título:", "titulo:", "Title:", "title:"] {
         if let Some(r) = t.strip_prefix(p) {
             t = r.to_string();
         }
@@ -66,7 +62,7 @@ fn ask(task: &str) -> Option<String> {
     let text: String = task.chars().take(2000).collect();
     let mut child = command("claude")
         .args(["-p", "--model", &crate::config::get().title_model, "--no-session-persistence", "--strict-mcp-config", "--setting-sources", ""])
-        .arg(format!("{PEDIDO}{text}"))
+        .arg(format!("{}{text}", crate::i18n::t("Dê um título curto para uma aba de terminal: de 2 a 5 palavras, em português, que diga o assunto deste pedido de forma fácil de entender. Sem aspas, sem emoji, sem ponto final. Responda só o título.\n\nPedido:\n")))
         .current_dir(std::env::temp_dir())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

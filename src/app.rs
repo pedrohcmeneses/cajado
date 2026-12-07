@@ -2,6 +2,8 @@
 //! com argumentos e rodapé com o que o Enter faz.
 
 use crate::exec;
+use crate::i18n;
+use crate::tr;
 use crate::items::{self, Accent, Action, ActionDef, Badge, FormField, Item, Kind, Preview, Scope, Tone};
 use crate::model::{self, Snapshot};
 use crate::search;
@@ -79,12 +81,12 @@ fn ordered_groups(c: &crate::config::Config) -> Vec<String> {
 
 fn group_label(g: &str) -> &'static str {
     match g {
-        "agents" => "Agentes e terminais",
-        "hibernated" => "Sessões hibernadas",
-        "spaces" => "Spaces",
-        "tabs" => "Tabs",
-        "recent" => "Spaces recentes",
-        "commands" => "Comandos",
+        "agents" => i18n::t("Agentes e terminais"),
+        "hibernated" => i18n::t("Sessões hibernadas"),
+        "spaces" => i18n::t("Spaces"),
+        "tabs" => i18n::t("Tabs"),
+        "recent" => i18n::t("Spaces recentes"),
+        "commands" => i18n::t("Comandos"),
         _ => "?",
     }
 }
@@ -322,7 +324,7 @@ impl LauncherApp {
                             if def.close_after {
                                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                             } else {
-                                let text = if msg.is_empty() || msg.starts_with('{') { format!("Feito: {}", def.label) } else { msg };
+                                let text = if msg.is_empty() || msg.starts_with('{') { tr!("Feito: {}", def.label) } else { msg };
                                 self.toast = Some((text, true, Instant::now()));
                                 self.reload(ctx);
                             }
@@ -452,7 +454,7 @@ impl LauncherApp {
             let k = (item_key.clone(), def.label.clone());
             if self.confirm.as_ref() != Some(&k) {
                 self.confirm = Some(k);
-                self.toast = Some((format!("Pressione Enter de novo para confirmar: {}", def.label), false, Instant::now()));
+                self.toast = Some((tr!("Pressione Enter de novo para confirmar: {}", def.label), false, Instant::now()));
                 return;
             }
         }
@@ -460,7 +462,7 @@ impl LauncherApp {
         match &def.action {
             Action::Copy(text) => {
                 ctx.copy_text(text.clone());
-                self.toast = Some(("Copiado".into(), true, Instant::now()));
+                self.toast = Some((i18n::t("Copiado").into(), true, Instant::now()));
                 self.mode = Mode::List;
                 return;
             }
@@ -470,7 +472,7 @@ impl LauncherApp {
             }
             Action::Reload => {
                 self.reload(ctx);
-                self.toast = Some(("Lista recarregada".into(), true, Instant::now()));
+                self.toast = Some((i18n::t("Lista recarregada").into(), true, Instant::now()));
                 self.mode = Mode::List;
                 return;
             }
@@ -490,7 +492,7 @@ impl LauncherApp {
             self.mode = Mode::List;
         }
         if self.demo {
-            self.toast = Some((format!("Demonstração: “{}” não foi executado", def.label), true, Instant::now()));
+            self.toast = Some((tr!("Demonstração: “{}” não foi executado", def.label), true, Instant::now()));
             return;
         }
         self.busy = Some((def.busy.clone(), Instant::now()));
@@ -601,7 +603,7 @@ impl LauncherApp {
                 }
                 if consume(Modifiers::COMMAND, Key::R) {
                     self.reload(ctx);
-                    self.toast = Some(("Lista recarregada".into(), true, Instant::now()));
+                    self.toast = Some((i18n::t("Lista recarregada").into(), true, Instant::now()));
                 }
                 if consume(Modifiers::COMMAND, Key::K) && self.selected_item().is_some() {
                     self.mode = Mode::Actions { sel: 0, filter: String::new() };
@@ -687,11 +689,11 @@ impl LauncherApp {
                 if enter && !empty && p.is_session() {
                     let text = p.compose.trim_end().to_string();
                     let (action, label, busy) = match &p.item.preview {
-                        Preview::Terminal { id, .. } => (Action::Send { terminal: id.clone(), text }, format!("Mensagem para {id}"), "Enviando…".to_string()),
+                        Preview::Terminal { id, .. } => (Action::Send { terminal: id.clone(), text }, tr!("Mensagem para {}", id), i18n::t("Enviando…").to_string()),
                         Preview::Hibernated { session, .. } => (
                             Action::WakeAndSend { session: session.clone(), text },
-                            "Acordar e mandar".to_string(),
-                            "Acordando a sessão e enviando… (leva alguns segundos)".to_string(),
+                            i18n::t("Acordar e mandar").to_string(),
+                            i18n::t("Acordando a sessão e enviando… (leva alguns segundos)").to_string(),
                         ),
                         Preview::Text(_) => unreachable!(),
                     };
@@ -882,7 +884,7 @@ impl LauncherApp {
         let edit_rect = Rect::from_min_max(Pos2::new(rect.min.x + 52.0, rect.min.y + 14.0), Pos2::new(rect.max.x - 20.0 - chip_w, rect.max.y - 14.0));
         if matches!(self.mode, Mode::Settings(_)) {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(edit_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
-            child.label(egui::RichText::new("Configurações").font(FontId::proportional(21.0)).color(TEXT));
+            child.label(egui::RichText::new(i18n::t("Configurações")).font(FontId::proportional(21.0)).color(TEXT));
             child.add_space(10.0);
             child.label(egui::RichText::new(crate::config::path().display().to_string().replace(&crate::model::home().display().to_string(), "~")).font(FontId::monospace(13.0)).color(MUTED));
             return;
@@ -899,7 +901,7 @@ impl LauncherApp {
             }
             return;
         }
-        let hint = if self.loading { "Lendo o Herdr…" } else { "Buscar sessões hibernadas, agentes, spaces, tabs ou comandos…" };
+        let hint = if self.loading { i18n::t("Lendo o Herdr…") } else { i18n::t("Buscar sessões hibernadas, agentes, spaces, tabs ou comandos…") };
         let id = Id::new("busca");
         let before = self.query.clone();
         let resp = child.add(
@@ -926,12 +928,12 @@ impl LauncherApp {
     fn draw_scopes(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let p = ui.painter().clone();
         if matches!(self.mode, Mode::Settings(_)) {
-            p.text(Pos2::new(rect.min.x + 24.0, rect.center().y), Align2::LEFT_CENTER, "Mude o que quiser e salve. Nada vale antes de salvar.", FontId::proportional(13.0), SUBTLE);
+            p.text(Pos2::new(rect.min.x + 24.0, rect.center().y), Align2::LEFT_CENTER, i18n::t("Mude o que quiser e salve. Nada vale antes de salvar."), FontId::proportional(13.0), SUBTLE);
             return;
         }
         // engrenagem à direita: abre as configurações
         let gear = Rect::from_center_size(Pos2::new(rect.max.x - 28.0, rect.center().y), Vec2::splat(26.0));
-        let gresp = ui.interact(gear, Id::new("engrenagem"), Sense::click()).on_hover_text(format!("Configurações ({})", crate::model::key(",")));
+        let gresp = ui.interact(gear, Id::new("engrenagem"), Sense::click()).on_hover_text(tr!("Configurações ({})", crate::model::key(",")));
         if gresp.hovered() {
             p.rect_filled(gear, CornerRadius::same(13), OVERLAY);
         }
@@ -972,7 +974,7 @@ impl LauncherApp {
             x += w + 8.0;
         }
         // dica à direita
-        let g = p.layout_no_wrap("tab troca o filtro".into(), FontId::proportional(12.0), MUTED);
+        let g = p.layout_no_wrap(i18n::t("tab troca o filtro").into(), FontId::proportional(12.0), MUTED);
         if x + g.size().x + 20.0 < rect.max.x && matches!(self.mode, Mode::List) {
             p.galley(Pos2::new(rect.max.x - 16.0 - g.size().x, y - g.size().y / 2.0), g, MUTED);
         }
@@ -982,11 +984,11 @@ impl LauncherApp {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(8.0, 4.0))));
         if self.visible.is_empty() {
             let msg = if self.loading {
-                "Lendo spaces, tabs, agentes e hibernadas…".to_string()
+                i18n::t("Lendo spaces, tabs, agentes e hibernadas…").to_string()
             } else if self.query.is_empty() {
-                "Nada aqui. O Herdr está aberto?".to_string()
+                i18n::t("Nada aqui. O Herdr está aberto?").to_string()
             } else {
-                format!("Nada encontrado para “{}”", self.query)
+                tr!("Nada encontrado para “{}”", self.query)
             };
             child.painter().text(rect.center(), Align2::CENTER_CENTER, msg, FontId::proportional(15.0), MUTED);
             return;
@@ -1098,7 +1100,7 @@ impl LauncherApp {
         draw_glyph(&painter, br, glyph, fg);
         let mut right = head.max.x;
         if matches!(p.item.preview, Preview::Terminal { .. }) {
-            let g = painter.layout_no_wrap("ao vivo".into(), FontId::proportional(11.5), FOAM);
+            let g = painter.layout_no_wrap(i18n::t("ao vivo").into(), FontId::proportional(11.5), FOAM);
             let x = right - g.size().x;
             painter.galley(Pos2::new(x, head.center().y - g.size().y / 2.0), g, FOAM);
             let t = ui.input(|i| i.time);
@@ -1109,9 +1111,9 @@ impl LauncherApp {
         let format_chip = match &p.item.preview {
             Preview::Terminal { .. } => None,
             _ if p.text.is_empty() => None,
-            _ if p.is_markdown() && !p.raw => Some(("markdown", IRIS)),
-            _ if p.is_markdown() => Some(("markdown cru", MUTED)),
-            _ => Some(("texto simples", MUTED)),
+            _ if p.is_markdown() && !p.raw => Some((i18n::t("markdown"), IRIS)),
+            _ if p.is_markdown() => Some((i18n::t("markdown cru"), MUTED)),
+            _ => Some((i18n::t("texto simples"), MUTED)),
         };
         if let Some((label, col)) = format_chip {
             let g = painter.layout_no_wrap(label.into(), FontId::proportional(11.0), col);
@@ -1138,7 +1140,7 @@ impl LauncherApp {
 
         let text_rect = content.shrink2(Vec2::new(10.0, 8.0));
         if p.text.is_empty() && p.error.is_none() {
-            painter.text(text_rect.center(), Align2::CENTER_CENTER, "Lendo…", FontId::proportional(13.0), MUTED);
+            painter.text(text_rect.center(), Align2::CENTER_CENTER, i18n::t("Lendo…"), FontId::proportional(13.0), MUTED);
         } else {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(text_rect));
             let stick = !matches!(p.item.preview, Preview::Text(_));
@@ -1162,8 +1164,8 @@ impl LauncherApp {
         if p.is_session() {
             let cr = Rect::from_min_max(Pos2::new(inner.min.x, inner.max.y - compose_h + 8.0), inner.max);
             let hint = match &p.item.preview {
-                Preview::Hibernated { .. } => "Escreva para acordar a sessão e mandar… (enter envia)",
-                _ => "Mensagem para esta sessão… (enter envia, shift enter quebra linha)",
+                Preview::Hibernated { .. } => i18n::t("Escreva para acordar a sessão e mandar… (enter envia)"),
+                _ => i18n::t("Mensagem para esta sessão… (enter envia, shift enter quebra linha)"),
             };
             let frame = egui::Frame::NONE
                 .fill(SURFACE)
@@ -1225,12 +1227,12 @@ impl LauncherApp {
                     p.rect_filled(r, CornerRadius::same(8), if pending { LOVE.gamma_multiply(0.25) } else { OVERLAY });
                 }
                 let color = if a.tone == Tone::Danger { LOVE } else { TEXT };
-                let label = if pending { format!("{}  ·  Enter de novo confirma", a.label) } else { a.label.clone() };
+                let label = if pending { tr!("{}  ·  Enter de novo confirma", a.label) } else { a.label.clone() };
                 let g = elided(ui, &label, FontId::proportional(14.0), color, w - 80.0);
                 p.galley(Pos2::new(r.min.x + 10.0, r.center().y - g.size().y / 2.0), g, color);
                 let more_below = i + 1 == start + fit && start + fit < acts.len();
                 if more_below {
-                    p.text(Pos2::new(r.max.x - 10.0, r.max.y - 1.0), Align2::RIGHT_BOTTOM, format!("+{} abaixo", acts.len() - start - fit), FontId::proportional(10.5), MUTED);
+                    p.text(Pos2::new(r.max.x - 10.0, r.max.y - 1.0), Align2::RIGHT_BOTTOM, tr!("+{} abaixo", acts.len() - start - fit), FontId::proportional(10.5), MUTED);
                 }
                 let hint = match i {
                     0 if filter.is_empty() => "enter",
@@ -1266,7 +1268,7 @@ impl LauncherApp {
                     .frame(egui::Frame::NONE)
                     .font(FontId::proportional(14.0))
                     .text_color(TEXT)
-                    .hint_text(egui::RichText::new("Buscar ações…").color(MUTED))
+                    .hint_text(egui::RichText::new(i18n::t("Buscar ações…")).color(MUTED))
                     .desired_width(fr.width() - 28.0),
             );
             if !resp.has_focus() {
@@ -1288,11 +1290,11 @@ impl LauncherApp {
         let Mode::Settings(st) = &mut self.mode else { return };
         if st.draft == st.original {
             self.mode = Mode::List;
-            self.toast = Some(("Nada mudou".into(), true, Instant::now()));
+            self.toast = Some((i18n::t("Nada mudou").into(), true, Instant::now()));
             return;
         }
         if self.demo {
-            st.msg = Some(("Demonstração: nada foi salvo".into(), true));
+            st.msg = Some((i18n::t("Demonstração: nada foi salvo").into(), true));
             return;
         }
         let (draft, orig) = (st.draft.clone(), st.original.clone());
@@ -1300,13 +1302,13 @@ impl LauncherApp {
             st.msg = Some((e, false));
             return;
         }
-        let mut msg = "Configurações salvas".to_string();
+        let mut msg = i18n::t("Configurações salvas").to_string();
         let mut ok = true;
         if draft.shortcut_key != orig.shortcut_key {
             match crate::config::apply_shortcut(&draft.shortcut_key) {
                 Ok(m) => msg = format!("{msg}; {m}"),
                 Err(e) => {
-                    msg = format!("{msg}, mas o atalho não mudou: {e}");
+                    msg = tr!("{}, mas o atalho não mudou: {}", msg, e);
                     ok = false;
                 }
             }
@@ -1340,7 +1342,19 @@ impl LauncherApp {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut child, |ui| {
             ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
 
-            head(ui, "Atalho para abrir e fechar");
+            head(ui, "Idioma / Language");
+            ui.horizontal(|ui| {
+                ui.set_min_height(30.0);
+                for (v, name) in i18n::CHOICES {
+                    let text = if v == "auto" { i18n::t("Automático").to_string() } else { name.to_string() };
+                    if chip(ui, &text, st.draft.language == v).clicked() {
+                        st.draft.language = v.into();
+                    }
+                }
+            });
+            note(ui, i18n::t("Automático segue o idioma do sistema."));
+
+            head(ui, i18n::t("Atalho para abrir e fechar"));
             ui.horizontal(|ui| {
                 ui.set_min_height(30.0);
                 ui.label(egui::RichText::new("Hyper +").font(FontId::proportional(13.5)).color(SUBTLE));
@@ -1351,32 +1365,32 @@ impl LauncherApp {
                 }
             });
             note(ui, if cfg!(target_os = "macos") {
-                "Hyper é o Caps Lock (Karabiner). Ao salvar, a regra do Karabiner muda sozinha."
+                i18n::t("Hyper é o Caps Lock (Karabiner). Ao salvar, a regra do Karabiner muda sozinha.")
             } else {
-                "Hyper é o Caps Lock (keyd). Ao salvar, o Hyprland recarrega com a tecla nova."
+                i18n::t("Hyper é o Caps Lock (keyd). Ao salvar, o Hyprland recarrega com a tecla nova.")
             });
 
-            head(ui, "Como o Claude novo abre");
+            head(ui, i18n::t("Como o Claude novo abre"));
             ui.horizontal(|ui| {
                 ui.set_min_height(30.0);
                 for (m, tag, _) in crate::config::MODES {
-                    if chip(ui, tag, st.draft.claude_mode == m).clicked() {
+                    if chip(ui, i18n::t(tag), st.draft.claude_mode == m).clicked() {
                         st.draft.claude_mode = m.into();
                     }
                 }
             });
-            note(ui, &format!("Roda: {}   ·   a outra opção fica no menu de ações ({})", st.draft.claude_argv().join(" "), crate::model::key("K")));
+            note(ui, &tr!("Roda: {}   ·   a outra opção fica no menu de ações ({})", st.draft.claude_argv().join(" "), crate::model::key("K")));
 
-            head(ui, "Space onde o Claude novo abre");
+            head(ui, i18n::t("Space onde o Claude novo abre"));
             ui.add(
                 egui::TextEdit::singleline(&mut st.draft.default_space)
-                    .hint_text(egui::RichText::new("vazio = o space que está na tela").color(MUTED))
+                    .hint_text(egui::RichText::new(i18n::t("vazio = o space que está na tela")).color(MUTED))
                     .font(FontId::proportional(14.0))
                     .desired_width(320.0),
             );
-            note(ui, "Nome ou pasta do space (basta uma palavra dele).");
+            note(ui, i18n::t("Nome ou pasta do space (basta uma palavra dele)."));
 
-            head(ui, "Ordem dos grupos na lista");
+            head(ui, i18n::t("Ordem dos grupos na lista"));
             let n = st.draft.group_order.len();
             let mut swap: Option<(usize, usize)> = None;
             for i in 0..n {
@@ -1385,10 +1399,10 @@ impl LauncherApp {
                     ui.label(egui::RichText::new(format!("{}.", i + 1)).font(FontId::proportional(13.5)).color(MUTED));
                     let (r, _) = ui.allocate_exact_size(Vec2::new(200.0, 24.0), Sense::hover());
                     ui.painter().text(Pos2::new(r.min.x, r.center().y), Align2::LEFT_CENTER, group_label(&st.draft.group_order[i]), FontId::proportional(14.0), TEXT);
-                    if ui.add_enabled(i > 0, egui::Button::new("subir").small()).clicked() {
+                    if ui.add_enabled(i > 0, egui::Button::new(i18n::t("subir")).small()).clicked() {
                         swap = Some((i, i - 1));
                     }
-                    if ui.add_enabled(i + 1 < n, egui::Button::new("descer").small()).clicked() {
+                    if ui.add_enabled(i + 1 < n, egui::Button::new(i18n::t("descer")).small()).clicked() {
                         swap = Some((i, i + 1));
                     }
                 });
@@ -1396,23 +1410,23 @@ impl LauncherApp {
             if let Some((a, b)) = swap {
                 st.draft.group_order.swap(a, b);
             }
-            note(ui, "“Criar” fica sempre no topo quando a busca está vazia.");
+            note(ui, i18n::t("“Criar” fica sempre no topo quando a busca está vazia."));
 
-            head(ui, "Título das tabs novas");
-            ui.checkbox(&mut st.draft.auto_title, egui::RichText::new("Uma IA dá à tab o nome do assunto do pedido").font(FontId::proportional(14.0)).color(TEXT));
+            head(ui, i18n::t("Título das tabs novas"));
+            ui.checkbox(&mut st.draft.auto_title, egui::RichText::new(i18n::t("Uma IA dá à tab o nome do assunto do pedido")).font(FontId::proportional(14.0)).color(TEXT));
             ui.horizontal(|ui| {
                 ui.set_min_height(30.0);
-                ui.label(egui::RichText::new("Modelo").font(FontId::proportional(13.5)).color(SUBTLE));
+                ui.label(egui::RichText::new(i18n::t("Modelo")).font(FontId::proportional(13.5)).color(SUBTLE));
                 ui.add_enabled(st.draft.auto_title, egui::TextEdit::singleline(&mut st.draft.title_model).font(FontId::proportional(14.0)).desired_width(120.0));
             });
 
             ui.add_space(12.0);
             ui.horizontal(|ui| {
                 ui.set_min_height(30.0);
-                if chip(ui, &format!("Salvar  {}", crate::model::key("S")), true).clicked() {
+                if chip(ui, &tr!("Salvar  {}", crate::model::key("S")), true).clicked() {
                     save = true;
                 }
-                if chip(ui, "Cancelar  esc", false).clicked() {
+                if chip(ui, i18n::t("Cancelar  esc"), false).clicked() {
                     cancel = true;
                 }
             });
@@ -1442,7 +1456,7 @@ impl LauncherApp {
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new(&f.name).color(if i == focus_now { IRIS } else { TEXT }).size(13.5));
                     if f.required {
-                        ui.label(egui::RichText::new("obrigatório").color(LOVE).size(11.5));
+                        ui.label(egui::RichText::new(i18n::t("obrigatório")).color(LOVE).size(11.5));
                     }
                     if let Some(h) = field_hint(&f.name) {
                         ui.label(egui::RichText::new(h).color(MUTED).size(11.5));
@@ -1511,34 +1525,34 @@ impl LauncherApp {
                         hints.push((a.label.clone(), "enter".into()));
                     }
                     if it.actions.len() > 1 {
-                        hints.push(("Ações".into(), crate::model::key("K")));
+                        hints.push((i18n::t("Ações").into(), crate::model::key("K")));
                     }
                 }
             }
             Mode::Actions { .. } => {
-                hints.push(("Rodar".into(), "enter".into()));
-                hints.push(("Voltar".into(), "esc".into()));
+                hints.push((i18n::t("Rodar").into(), "enter".into()));
+                hints.push((i18n::t("Voltar").into(), "esc".into()));
             }
             Mode::Preview(p) => {
                 if p.is_session() && !p.compose.trim().is_empty() {
-                    hints.push(("Enviar".into(), "enter".into()));
-                    hints.push(("Nova linha".into(), "shift enter".into()));
+                    hints.push((i18n::t("Enviar").into(), "enter".into()));
+                    hints.push((i18n::t("Nova linha").into(), "shift enter".into()));
                 } else {
                     if let Some(a) = p.item.actions.first().filter(|a| !matches!(a.action, Action::Compose)) {
                         hints.push((a.label.clone(), "enter".into()));
                     }
-                    hints.push(("Fechar".into(), "espaço".into()));
+                    hints.push((i18n::t("Fechar").into(), i18n::t("espaço").into()));
                 }
-                hints.push(("Ações".into(), crate::model::key("K")));
+                hints.push((i18n::t("Ações").into(), crate::model::key("K")));
             }
             Mode::Settings(_) => {
-                hints.push(("Salvar".into(), crate::model::key("S")));
-                hints.push(("Voltar sem salvar".into(), "esc".into()));
+                hints.push((i18n::t("Salvar").into(), crate::model::key("S")));
+                hints.push((i18n::t("Voltar sem salvar").into(), "esc".into()));
             }
             Mode::Form { .. } => {
-                hints.push(("Rodar".into(), "enter".into()));
-                hints.push(("Próximo campo".into(), "tab".into()));
-                hints.push(("Voltar".into(), "esc".into()));
+                hints.push((i18n::t("Rodar").into(), "enter".into()));
+                hints.push((i18n::t("Próximo campo").into(), "tab".into()));
+                hints.push((i18n::t("Voltar").into(), "esc".into()));
             }
         }
         let mut x = rect.max.x - 14.0;
@@ -1561,7 +1575,7 @@ impl LauncherApp {
         match &self.mode {
             Mode::List => {
                 if let Some(a) = self.selected_item().and_then(|it| it.actions.first()) {
-                    return format!("Enter: {}", a.help_text());
+                    return tr!("Enter: {}", a.help_text());
                 }
             }
             Mode::Actions { sel, filter } => {
@@ -1575,14 +1589,14 @@ impl LauncherApp {
                 if let Some((m, _)) = &st.msg {
                     return m.clone();
                 }
-                return if st.draft == st.original { "Nada mudou ainda".into() } else { "Há mudanças não salvas".into() };
+                return if st.draft == st.original { i18n::t("Nada mudou ainda").into() } else { i18n::t("Há mudanças não salvas").into() };
             }
             Mode::Preview(p) => {
-                let md = if p.is_markdown() { if p.raw { format!(" · {} formata", crate::model::key("M")) } else { format!(" · {} mostra cru", crate::model::key("M")) } } else { String::new() };
+                let md = if p.is_markdown() { if p.raw { tr!(" · {} formata", crate::model::key("M")) } else { tr!(" · {} mostra cru", crate::model::key("M")) } } else { String::new() };
                 return match &p.item.preview {
-                    Preview::Terminal { .. } => "Ao vivo, atualiza sozinho · escreva embaixo para mandar à sessão · ↑↓ trocam de item".into(),
-                    Preview::Hibernated { .. } => format!("Últimas mensagens antes de hibernar{md}"),
-                    Preview::Text(_) => format!("Prévia{md} · ↑↓ trocam de item · esc fecha"),
+                    Preview::Terminal { .. } => i18n::t("Ao vivo, atualiza sozinho · escreva embaixo para mandar à sessão · ↑↓ trocam de item").into(),
+                    Preview::Hibernated { .. } => tr!("Últimas mensagens antes de hibernar{}", md),
+                    Preview::Text(_) => tr!("Prévia{} · ↑↓ trocam de item · esc fecha", md),
                 };
             }
         }
@@ -1591,7 +1605,7 @@ impl LauncherApp {
 
     fn default_status(&self) -> String {
         if self.loading {
-            return "Lendo o Herdr…".into();
+            return i18n::t("Lendo o Herdr…").into();
         }
         if let Some(p) = self.snap.problems.first() {
             return p.clone();
@@ -1599,8 +1613,8 @@ impl LauncherApp {
         let ag = self.snap.terminals.len();
         let hib = self.snap.hibernated.len();
         let mb: f64 = self.snap.hibernated.iter().map(|h| h.rss_mb).sum();
-        let demo = if self.demo { "Demonstração · " } else { "" };
-        format!("{demo}{} spaces · {ag} terminais vivos · {hib} hibernadas ({} GB liberados)", self.snap.spaces.len(), format!("{:.1}", mb / 1024.0).replace('.', ","))
+        let demo = if self.demo { i18n::t("Demonstração · ") } else { "" };
+        format!("{demo}{}", tr!("{} spaces · {} terminais vivos · {} hibernadas ({} GB liberados)", self.snap.spaces.len(), ag, hib, { let gb = format!("{:.1}", mb / 1024.0); if i18n::lang() == i18n::Lang::Pt { gb.replace('.', ",") } else { gb } }))
     }
 
     fn screenshot_tick(&mut self, ctx: &egui::Context) {
@@ -1648,14 +1662,14 @@ fn draw_gear(p: &egui::Painter, c: Pos2, color: Color32) {
 
 fn field_hint(name: &str) -> Option<&'static str> {
     Some(match name {
-        "direction" => "right, down, left ou up",
-        "argv" => "lista JSON, ex. [\"claude\"]",
-        "index" => "número (1 = primeiro)",
-        "focus" | "pinned" | "confirmed" => "true ou false",
-        "folder" => "caminho da pasta",
-        "args" | "props" | "layout" => "objeto JSON",
-        "place" => "tab, right ou down",
-        "keys" => "ex. ctrl-b",
+        "direction" => i18n::t("right, down, left ou up"),
+        "argv" => i18n::t("lista JSON, ex. [\"claude\"]"),
+        "index" => i18n::t("número (1 = primeiro)"),
+        "focus" | "pinned" | "confirmed" => i18n::t("true ou false"),
+        "folder" => i18n::t("caminho da pasta"),
+        "args" | "props" | "layout" => i18n::t("objeto JSON"),
+        "place" => i18n::t("tab, right ou down"),
+        "keys" => i18n::t("ex. ctrl-b"),
         _ => return None,
     })
 }
@@ -1872,18 +1886,16 @@ fn setup_style(ctx: &egui::Context) {
 }
 
 fn demo_screen(id: &str) -> String {
-    format!(
-        "> Revise o módulo de busca e proponha melhorias\n\n\
+    tr!("> Revise o módulo de busca e proponha melhorias\n\n\
 ⏺ Vou ler os arquivos do módulo primeiro.\n\n\
 ⏺ Read(src/search.rs)\n  ⎿  Read 92 lines\n\n\
 ⏺ Três melhorias possíveis:\n  1. ignorar acentos na comparação\n  2. pesar mais o começo das palavras\n  3. limitar letras salteadas ao título\n\n\
   Quer que eu aplique as três?\n\n\
-──────────────────────────────────────────────\n> \n──────────────────────────────────────────────\n  {id} · demonstração"
-    )
+──────────────────────────────────────────────\n> \n──────────────────────────────────────────────\n  {} · demonstração", id)
 }
 
 fn demo_transcript() -> String {
-    "── Você ──\nMigre as notas antigas para o banco novo, mantendo as datas.\n\n\
+    i18n::t("── Você ──\nMigre as notas antigas para o banco novo, mantendo as datas.\n\n\
 ── Claude ──\nMigrei **1.284 notas**. As datas foram preservadas.\n\n\
 ## O que ficou para revisar\n\
 - 3 notas *sem data* (marcadas com `revisar`)\n\
@@ -1891,5 +1903,5 @@ fn demo_transcript() -> String {
 - [ ] conferir anexos\n\n\
 | Origem | Notas | Situação |\n|---|---|---|\n| Antigo | 1.284 | migradas |\n| Sem data | 3 | revisar |\n\n\
 > Nada foi apagado do banco antigo.\n\n\
-── Você ──\nÓtimo, amanhã eu reviso as três.".into()
+── Você ──\nÓtimo, amanhã eu reviso as três.").into()
 }

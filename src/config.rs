@@ -8,6 +8,9 @@ use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::RwLock;
 
+use crate::i18n::t;
+use crate::tr;
+
 /// Grupos da lista, na ordem padrão (o "Criar" fica sempre em primeiro).
 pub const GROUPS: [&str; 6] = ["agents", "hibernated", "spaces", "tabs", "recent", "commands"];
 
@@ -44,6 +47,8 @@ pub struct Config {
     pub auto_title: bool,
     /// Modelo do Claude que escreve esse título.
     pub title_model: String,
+    /// Idioma da interface: "auto" (o do sistema), "en" ou "pt".
+    pub language: String,
 }
 
 impl Default for Config {
@@ -55,6 +60,7 @@ impl Default for Config {
             shortcut_key: "quote".into(),
             auto_title: true,
             title_model: "haiku".into(),
+            language: "auto".into(),
         }
     }
 }
@@ -79,11 +85,11 @@ impl Config {
     }
     /// Rótulo curto do modo ("YOLO", "plano"...).
     pub fn mode_tag(&self) -> &'static str {
-        self.mode().1
+        t(self.mode().1)
     }
     /// Descrição do modo para frases ("sem pedir permissões"...).
     pub fn mode_desc(&self) -> &'static str {
-        self.mode().2
+        t(self.mode().2)
     }
     /// O comando que abre o Claude no modo escolhido.
     pub fn claude_argv(&self) -> Vec<String> {
@@ -91,7 +97,7 @@ impl Config {
     }
     /// A outra opção oferecida no menu: pedir permissões, ou YOLO se o modo já pede.
     pub fn alt_mode(&self) -> (&'static str, &'static str) {
-        if self.mode().0 == "ask" { (MODES[0].0, MODES[0].2) } else { (MODES[3].0, MODES[3].2) }
+        if self.mode().0 == "ask" { (MODES[0].0, t(MODES[0].2)) } else { (MODES[3].0, t(MODES[3].2)) }
     }
     pub fn key_label(&self) -> &'static str {
         KEYS.iter().find(|k| k.0 == self.shortcut_key).map(|k| k.1).unwrap_or("'")
@@ -156,10 +162,11 @@ pub fn save(c: &Config) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())? + "\n";
-    std::fs::write(&p, text).map_err(|e| format!("não consegui gravar {}: {e}", p.display()))?;
+    std::fs::write(&p, text).map_err(|e| tr!("não consegui gravar {}: {}", p.display(), e))?;
     if let Ok(mut g) = CFG.write() {
         *g = Some(c.clone());
     }
+    crate::i18n::set(&c.language);
     Ok(())
 }
 
@@ -167,7 +174,7 @@ pub fn save(c: &Config) -> Result<(), String> {
 /// Linux (omarchy/cajado.lua lê `shortcut_key` deste arquivo; basta recarregar).
 pub fn apply_shortcut(key: &str) -> Result<String, String> {
     if cfg!(target_os = "macos") {
-        let script = source_dir().map(|d| d.join("atalho/instalar.sh")).filter(|p| p.exists()).ok_or("não achei atalho/instalar.sh ao lado do código")?;
+        let script = source_dir().map(|d| d.join("atalho/instalar.sh")).filter(|p| p.exists()).ok_or_else(|| t("não achei atalho/instalar.sh ao lado do código").to_string())?;
         let out = crate::model::command("bash")
             .arg(&script)
             .args(["--tecla", key])
@@ -176,16 +183,16 @@ pub fn apply_shortcut(key: &str) -> Result<String, String> {
             .map_err(|e| e.to_string())?;
         let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
         if out.status.success() {
-            Ok(format!("atalho agora é Hyper+{}", label_of(key)))
+            Ok(tr!("atalho agora é Hyper+{}", label_of(key)))
         } else {
-            Err(crate::model::first_line(text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("o instalador falhou")))
+            Err(crate::model::first_line(text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or(t("o instalador falhou"))))
         }
     } else {
         let out = crate::model::command("hyprctl").arg("reload").output().map_err(|e| format!("hyprctl: {e}"))?;
         if out.status.success() {
-            Ok(format!("atalho agora é Hyper+{} (Hyprland recarregado)", label_of(key)))
+            Ok(tr!("atalho agora é Hyper+{} (Hyprland recarregado)", label_of(key)))
         } else {
-            Err("o Hyprland não recarregou".into())
+            Err(t("o Hyprland não recarregou").into())
         }
     }
 }

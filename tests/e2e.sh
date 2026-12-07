@@ -5,6 +5,8 @@
 #
 # Uso: tests/e2e.sh   (a partir de app/, depois de `cargo build --release`)
 set -uo pipefail
+# Os rótulos que o teste procura estão em português, em qualquer sistema.
+export CAJADO_LANG=pt
 cd "$(dirname "$0")/.."
 L="$PWD/target/release/cajado"
 PASTA="$(cd .. && pwd)"

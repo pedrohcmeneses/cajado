@@ -11,6 +11,8 @@
 mod app;
 mod config;
 mod exec;
+mod i18n;
+mod i18n_en;
 mod items;
 mod markdown;
 mod model;
@@ -25,6 +27,7 @@ use std::sync::{Arc, Mutex};
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
+    i18n::set(&config::get().language);
     let mut shot_path: Option<PathBuf> = None;
     let mut demo = false;
     let mut preset = app::Preset::default();
@@ -42,7 +45,7 @@ fn main() -> eframe::Result {
             }
             "--filtro" => {
                 let f = args.get(i + 1).map(|x| search::fold(x)).unwrap_or_default();
-                preset.scope = items::Scope::ALL.iter().copied().find(|s| search::fold(s.label()) == f);
+                preset.scope = items::Scope::ALL.iter().copied().find(|s| s.id() == f || search::fold(s.label()) == f);
                 i += 1;
             }
             "--acoes" => preset.actions = true,
@@ -75,7 +78,7 @@ fn main() -> eframe::Result {
                 std::process::exit(ler(&alvo));
             }
             "-h" | "--help" => {
-                println!("cajado [--demo] [--screenshot arquivo.png] [--query texto] [--filtro nome] [--acoes] [--previa] [--ajustes] [--check]");
+                println!("{}", i18n::t("cajado [--demo] [--screenshot arquivo.png] [--query texto] [--filtro nome] [--acoes] [--previa] [--ajustes] [--check]"));
                 return Ok(());
             }
             _ => {}
@@ -147,35 +150,35 @@ fn check() {
     let ms = t.elapsed().as_millis();
     let built = items::build(&snap);
     let count = |k: items::Kind| built.iter().filter(|i| i.kind == k).count();
-    println!("leitura em {ms} ms");
-    println!("spaces {} · tabs {} · terminais {} · hibernadas {} · recentes {} · comandos {}",
+    println!("{}", tr!("leitura em {} ms", ms));
+    println!("{}", tr!("spaces {} · tabs {} · terminais {} · hibernadas {} · recentes {} · comandos {}",
         count(items::Kind::Space), count(items::Kind::Tab), count(items::Kind::Agent),
-        count(items::Kind::Hibernated), count(items::Kind::Recent), count(items::Kind::Command));
+        count(items::Kind::Hibernated), count(items::Kind::Recent), count(items::Kind::Command)));
     let cards = model::card_existence();
-    println!("cards conferidos: {}", cards.map(|m| format!("{} ({} existem)", m.len(), m.values().filter(|v| **v).count())).unwrap_or("não".into()));
-    println!("configuração: {}{}", config::path().display(), if config::path().exists() { "" } else { " (não existe; padrões)" });
+    println!("{}", tr!("cards conferidos: {}", cards.map(|m| tr!("{} ({} existem)", m.len(), m.values().filter(|v| **v).count())).unwrap_or(i18n::t("não").into())));
+    println!("{}", tr!("configuração: {}{}", config::path().display(), if config::path().exists() { "" } else { i18n::t(" (não existe; padrões)") }));
     let hib_with_place = snap.hibernated.iter().filter(|h| h.space_name.is_some()).count();
-    println!("hibernadas com space conhecido: {hib_with_place}");
+    println!("{}", tr!("hibernadas com space conhecido: {}", hib_with_place));
     let claude = snap.terminals.iter().filter(|t| t.is_claude()).count();
-    println!("terminais com Claude: {claude} · sem pane: {}", snap.terminals.iter().filter(|t| !t.has_pane()).count());
+    println!("{}", tr!("terminais com Claude: {} · sem pane: {}", claude, snap.terminals.iter().filter(|t| !t.has_pane()).count()));
     for p in &snap.problems {
-        println!("problema: {p}");
+        println!("{}", tr!("problema: {}", p));
     }
     if let Some(t) = snap.terminals.iter().find(|t| t.is_claude()) {
         match exec::read_terminal(&t.id) {
-            Ok(txt) => println!("prévia ao vivo de um Claude: {} linhas", txt.lines().count()),
-            Err(e) => println!("prévia ao vivo falhou: {e}"),
+            Ok(txt) => println!("{}", tr!("prévia ao vivo de um Claude: {} linhas", txt.lines().count())),
+            Err(e) => println!("{}", tr!("prévia ao vivo falhou: {}", e)),
         }
     }
     if let Some(h) = snap.hibernated.first() {
         match exec::read_transcript(&h.session) {
-            Ok(txt) => println!("prévia de hibernada: {} mensagens · markdown: {}", txt.matches("── ").count() / 2, if markdown::looks_markdown(&txt) { "sim" } else { "não" }),
-            Err(e) => println!("prévia de hibernada falhou: {e}"),
+            Ok(txt) => println!("{}", tr!("prévia de hibernada: {} mensagens · markdown: {}", txt.matches("── ").count() / 2, if markdown::looks_markdown(&txt) { i18n::t("sim") } else { i18n::t("não") })),
+            Err(e) => println!("{}", tr!("prévia de hibernada falhou: {}", e)),
         }
     }
-    println!("Claude novo abre em: {}", items::claude_space(&snap).map(|s| s.name.as_str()).unwrap_or("(space da tela)"));
+    println!("{}", tr!("Claude novo abre em: {}", items::claude_space(&snap).map(|s| s.name.as_str()).unwrap_or(i18n::t("(space da tela)"))));
     let w = search::words("hibern");
-    println!("busca 'hibern' acha {} itens", built.iter().filter(|i| search::score(&w, &i.title, &i.subtitle, &i.keywords) > 0).count());
+    println!("{}", tr!("busca 'hibern' acha {} itens", built.iter().filter(|i| search::score(&w, &i.title, &i.subtitle, &i.keywords) > 0).count()));
 }
 
 /// Acha o item real cujo alvo (terminal, sessão, id de space ou tab) bate.
@@ -195,11 +198,11 @@ fn achar_item(alvo: &str) -> Option<items::Item> {
 /// `--rodar <alvo> "<início do rótulo>" [texto] [--sem-foco]`: roda a ação do item como a janela.
 fn rodar(alvo: &str, rotulo: &str, texto: &str, sem_foco: bool) -> i32 {
     let Some(it) = achar_item(alvo) else {
-        eprintln!("item não encontrado: {alvo}");
+        eprintln!("{}", tr!("item não encontrado: {}", alvo));
         return 2;
     };
     let Some(def) = it.actions.iter().find(|a| a.label.starts_with(rotulo)) else {
-        eprintln!("ação não encontrada em “{}”; há: {}", it.title, it.actions.iter().map(|a| a.label.as_str()).collect::<Vec<_>>().join(" | "));
+        eprintln!("{}", tr!("ação não encontrada em “{}”; há: {}", it.title, it.actions.iter().map(|a| a.label.as_str()).collect::<Vec<_>>().join(" | ")));
         return 2;
     };
     let mut action = def.action.clone();
@@ -246,7 +249,7 @@ fn rodar(alvo: &str, rotulo: &str, texto: &str, sem_foco: bool) -> i32 {
 /// `--ler <alvo>`: o texto que a prévia (Espaço) mostraria.
 fn ler(alvo: &str) -> i32 {
     let Some(it) = achar_item(alvo) else {
-        eprintln!("item não encontrado: {alvo}");
+        eprintln!("{}", tr!("item não encontrado: {}", alvo));
         return 2;
     };
     let r = match &it.preview {

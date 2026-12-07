@@ -1,7 +1,9 @@
 //! Roda as ações fora da janela (numa thread), para a interface nunca travar.
 
 use crate::items::{Action, FormField};
+use crate::i18n::t;
 use crate::model::{command, first_line};
+use crate::tr;
 use serde_json::{Map, Value};
 
 pub fn run(action: &Action) -> Result<String, String> {
@@ -19,7 +21,7 @@ pub fn run(action: &Action) -> Result<String, String> {
         Action::Interrupt(t) => {
             let out = command("hc").args(["interrupt", t]).output().map_err(|e| format!("hc: {e}"))?;
             if out.status.success() {
-                Ok(format!("Turno de {t} interrompido"))
+                Ok(tr!("Turno de {} interrompido", t))
             } else {
                 Err(first_line(&String::from_utf8_lossy(&out.stderr)))
             }
@@ -28,17 +30,17 @@ pub fn run(action: &Action) -> Result<String, String> {
             let out = command("herdr-app-hibernar")
                 .args(["--acordar", session])
                 .output()
-                .map_err(|e| format!("Não consegui rodar herdr-app-hibernar: {e}"))?;
+                .map_err(|e| tr!("Não consegui rodar herdr-app-hibernar: {}", e))?;
             let stdout = String::from_utf8_lossy(&out.stdout).to_string();
             if !out.status.success() {
                 return Err(first_line(&String::from_utf8_lossy(&out.stderr)));
             }
-            let v: Value = serde_json::from_str(&stdout).map_err(|_| "Acordou, mas não soube em qual terminal".to_string())?;
-            let t = v.get("terminal").and_then(|x| x.as_str()).ok_or("Acordou, mas não soube em qual terminal")?.to_string();
+            let v: Value = serde_json::from_str(&stdout).map_err(|_| t("Acordou, mas não soube em qual terminal").to_string())?;
+            let t = v.get("terminal").and_then(|x| x.as_str()).ok_or(t("Acordou, mas não soube em qual terminal"))?.to_string();
             if !v.get("pronto").and_then(|x| x.as_bool()).unwrap_or(false) {
                 wait_idle(&t, 45);
             }
-            send(&t, text).map(|_| format!("Sessão acordada em {t} e mensagem enviada"))
+            send(&t, text).map(|_| tr!("Sessão acordada em {} e mensagem enviada", t))
         }
         // Copiar, formulário, recarregar e escrever são tratados na própria interface.
         Action::Copy(_) | Action::Form { .. } | Action::Reload | Action::Settings | Action::Compose => Ok(String::new()),
@@ -51,7 +53,7 @@ fn herdr_do(cmd: &str, args: &Value) -> Result<String, String> {
     if args.as_object().map(|o| !o.is_empty()).unwrap_or(false) {
         c.arg(args.to_string());
     }
-    let out = c.output().map_err(|e| format!("Não consegui rodar herdr-app: {e}"))?;
+    let out = c.output().map_err(|e| tr!("Não consegui rodar herdr-app: {}", e))?;
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
     if let Ok(v) = serde_json::from_str::<Value>(&stdout) {
@@ -68,7 +70,7 @@ fn herdr_do(cmd: &str, args: &Value) -> Result<String, String> {
         if let Some(task) = args.get("task").and_then(|x| x.as_str()).filter(|t| !t.trim().is_empty()) {
             if let Some(tab) = serde_json::from_str::<Value>(&stdout).ok().and_then(|v| v.get("tab")?.as_str().map(String::from)) {
                 crate::titulo::spawn(&tab, task);
-                return Ok("Tab criada; o título pelo assunto chega em alguns segundos".into());
+                return Ok(t("Tab criada; o título pelo assunto chega em alguns segundos").into());
             }
         }
     }
@@ -79,7 +81,7 @@ fn hibernar(args: &[String]) -> Result<String, String> {
     let out = command("herdr-app-hibernar")
         .args(args)
         .output()
-        .map_err(|e| format!("Não consegui rodar herdr-app-hibernar: {e}"))?;
+        .map_err(|e| tr!("Não consegui rodar herdr-app-hibernar: {}", e))?;
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
     if !out.status.success() {
@@ -90,15 +92,15 @@ fn hibernar(args: &[String]) -> Result<String, String> {
     let acordar = args.first().map(|a| a == "--acordar").unwrap_or(false);
     if !acordar {
         let line = first_line(&stdout);
-        return Ok(if line.is_empty() || line.starts_with('{') { "Hibernada: o card guarda a sessão".into() } else { line });
+        return Ok(if line.is_empty() || line.starts_with('{') { t("Hibernada: o card guarda a sessão").into() } else { line });
     }
     if let Ok(v) = serde_json::from_str::<Value>(&stdout) {
         if let Some(t) = v.get("terminal").and_then(|x| x.as_str()) {
             let pronto = v.get("pronto").and_then(|x| x.as_bool()).unwrap_or(false);
             return Ok(if pronto {
-                format!("Sessão acordada no terminal {t}, já respondendo")
+                tr!("Sessão acordada no terminal {}, já respondendo", t)
             } else {
-                format!("Sessão acordada no terminal {t}")
+                tr!("Sessão acordada no terminal {}", t)
             });
         }
     }
@@ -136,7 +138,7 @@ pub fn form_args(fields: &[FormField]) -> Result<Value, String> {
         let v = f.value.trim();
         if v.is_empty() {
             if f.required {
-                return Err(format!("Preencha “{}”", f.name));
+                return Err(tr!("Preencha “{}”", f.name));
             }
             continue;
         }
@@ -184,14 +186,14 @@ fn send(terminal: &str, text: &str) -> Result<String, String> {
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
     if !out.status.success() {
         let msg = if stderr.trim().is_empty() { stdout } else { stderr };
-        return Err(format!("Não enviei: {}", first_line(&msg)));
+        return Err(tr!("Não enviei: {}", first_line(&msg)));
     }
     if let Ok(v) = serde_json::from_str::<Value>(&stdout) {
         if let Some(e) = v.get("error").and_then(|e| e.as_str()) {
-            return Err(format!("Não enviei: {}", first_line(e)));
+            return Err(tr!("Não enviei: {}", first_line(e)));
         }
     }
-    Ok(format!("Mensagem enviada a {terminal}"))
+    Ok(tr!("Mensagem enviada a {}", terminal))
 }
 
 /// Tela e histórico recente de um terminal vivo, limpos para mostrar.
@@ -262,7 +264,7 @@ pub fn read_transcript(session: &str) -> Result<String, String> {
             }
         }
     }
-    let path = found.ok_or("O histórico desta sessão não foi encontrado no disco")?;
+    let path = found.ok_or(t("O histórico desta sessão não foi encontrado no disco"))?;
     let mut f = std::fs::File::open(&path).map_err(|e| e.to_string())?;
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
     let start = len.saturating_sub(1_500_000);
@@ -292,10 +294,10 @@ pub fn read_transcript(session: &str) -> Result<String, String> {
         if body.is_empty() || body.starts_with('<') || body.starts_with("Caveat:") {
             continue;
         }
-        msgs.push((if kind == "user" { "Você".into() } else { "Claude".into() }, body.to_string()));
+        msgs.push((if kind == "user" { t("Você").into() } else { "Claude".into() }, body.to_string()));
     }
     if msgs.is_empty() {
-        return Ok("Nenhuma mensagem de texto no fim do histórico.".into());
+        return Ok(t("Nenhuma mensagem de texto no fim do histórico.").into());
     }
     let tail = &msgs[msgs.len().saturating_sub(10)..];
     let mut out = String::new();

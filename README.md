@@ -6,7 +6,8 @@ A Raycast-style launcher for Herdr-app: a window that opens with a hotkey, searc
 that is open (spaces, tabs, agents and terminals, commands) and acts without making you switch
 screens. Written in Rust (eframe/egui), runs on macOS and Linux (Wayland/X11).
 
-> Note: the app interface is currently in Brazilian Portuguese (see the screenshots).
+> The interface is in English, with Brazilian Portuguese built in: it follows your system language
+> and can be switched in the settings (see [Language](#language)).
 
 ![Cajado](docs/cajado.png)
 
@@ -14,13 +15,13 @@ screens. Written in Rust (eframe/egui), runs on macOS and Linux (Wayland/X11).
 
 - **Single search** across spaces, tabs, agents, recent spaces and the `herdr-app` commands.
 - **Live preview** (Space): what the terminal shows right now, or the last messages of a
-  hibernated session. Markdown is detected and rendered (tables, lists, code); ⌘M shows it raw.
+  hibernated session. Markdown is detected and rendered (tables, lists, code); ⌘M (Ctrl+M on Linux) shows it raw.
 - **Send a message** to an open session straight from the preview, or **interrupt** its turn.
-- **New Claude** with a task: type the request and pick "Claude com a tarefa". The tab starts
+- **New Claude** with a task: type the request and pick "Claude with the task". The tab starts
   unnamed and, a few seconds later, an AI gives it a short title based on the subject.
 - **Hibernated sessions** (optional, see below): list, peek, wake, and wake while sending a
   message.
-- ⌘K opens all actions for the item; Tab switches the filter. Calling Cajado while the window is
+- ⌘K (Ctrl+K on Linux) opens all actions for the item; Tab switches the filter. Calling Cajado while the window is
   open closes it.
 
 ![Preview of a hibernated session](docs/cajado-previa.png)
@@ -58,7 +59,7 @@ Details and verified keys: [atalho/LEIA-ME.md](atalho/LEIA-ME.md) (in Portuguese
 ![Settings](docs/cajado-configuracoes.png)
 
 The gear in the window corner (or ⌘, / ctrl ,) opens the settings: the hotkey key, how a new
-Claude opens, the default space, the group order and the automatic title. They are stored in
+Claude opens, the default space, the group order, the automatic title and the language. They are stored in
 `~/.config/cajado/config.json` (or the path in `$CAJADO_CONFIG`), which can also be edited by
 hand. Template in [`config.exemplo.json`](config.exemplo.json):
 
@@ -70,11 +71,22 @@ hand. Template in [`config.exemplo.json`](config.exemplo.json):
 | `group_order` | agents, hibernated, spaces, tabs, recent, commands | order of the groups in the list |
 | `auto_title` | `true` | title the new tab by subject when it starts with a task |
 | `title_model` | `"haiku"` | Claude model that writes that title |
+| `language` | `"auto"` | interface language: `auto` (follows the system), `en` or `pt` (Brazilian Portuguese) |
 | `ssh_host` | absent | second machine that `atualizar.sh` also updates over ssh |
 
 `cajado --check` shows which file was read and where a new Claude will open. Changing the key in
 the settings rewrites the Karabiner rule (macOS) or reloads Hyprland (Linux, which reads
 `shortcut_key` in `omarchy/cajado.lua`).
+
+## Language
+
+The interface is available in English and Brazilian Portuguese. **Automatic** (the default) uses
+Portuguese when the system is in Portuguese and English otherwise: on macOS it reads the first
+preferred language (`defaults read -g AppleLanguages`); on Linux, `LC_ALL`, `LC_MESSAGES` or
+`LANG` (the first one set). Pick **English** or **Português (Brasil)** in the settings (first
+option, "Idioma / Language") or set `language` in `config.json`. `CAJADO_LANG=en|pt` overrides
+both, for tests and screenshots. Texts live in `src/i18n_en.rs` (the key is the Portuguese text);
+`cargo test` fails when a text has no translation.
 
 ## Maintenance on two machines
 
@@ -84,7 +96,7 @@ also copies the code to that machine, builds there and wires the Hyprland hotkey
 
 ## Development
 
-- `cargo test --release`: unit tests (markdown, titles).
+- `cargo test --release`: unit tests (markdown, titles, language choice and translation coverage).
 - `cajado --demo --screenshot file.png`: screenshot with sample data, without touching the real
   Herdr (`--query`, `--filtro`, `--acoes`, `--previa` build other states).
 - `tests/e2e.sh`: end-to-end test against the real Herdr-app. Creates a test space in the
