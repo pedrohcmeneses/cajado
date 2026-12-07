@@ -2,7 +2,7 @@
 name = "cajado"
 version = "0.1.0"
 edition = "2021"
-description = "Cajado: launcher estilo Raycast para comandar o Herdr-app e acordar sessões hibernadas"
+description = "Cajado: a Raycast-style launcher to control Herdr-app and wake hibernated sessions"
 license = "MIT"
 
 [[bin]]

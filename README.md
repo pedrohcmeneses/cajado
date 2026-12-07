@@ -1,90 +1,95 @@
 # Cajado
 
-Launcher no estilo Raycast para o Herdr-app: uma janela que abre por
-atalho, busca tudo o que está aberto (spaces, tabs, agentes e terminais, comandos) e age sem
-você trocar de tela. Escrito em Rust (eframe/egui), roda no macOS e no Linux (Wayland/X11).
+**English** | [Português (Brasil)](README.pt-BR.md)
+
+A Raycast-style launcher for Herdr-app: a window that opens with a hotkey, searches everything
+that is open (spaces, tabs, agents and terminals, commands) and acts without making you switch
+screens. Written in Rust (eframe/egui), runs on macOS and Linux (Wayland/X11).
+
+> Note: the app interface is currently in Brazilian Portuguese (see the screenshots).
 
 ![Cajado](docs/cajado.png)
 
-## O que faz
+## What it does
 
-- **Busca única** em spaces, tabs, agentes, spaces recentes e os comandos do `herdr-app`.
-- **Prévia ao vivo** (Espaço): o que o terminal mostra agora, ou as últimas mensagens de uma
-  sessão hibernada. Markdown é reconhecido e desenhado (tabelas, listas, código); ⌘M mostra cru.
-- **Mandar mensagem** para uma sessão aberta direto da prévia, ou **interromper** o turno.
-- **Claude novo** com uma tarefa: digite o pedido e escolha "Claude com a tarefa". A tab nasce
-  sem nome e, em alguns segundos, uma IA dá a ela um título curto pelo assunto.
-- **Sessões hibernadas** (opcional, ver abaixo): listar, espiar, acordar e acordar já mandando
-  uma mensagem.
-- ⌘K abre todas as ações do item; Tab troca o filtro. Chamar o Cajado com a janela aberta fecha.
+- **Single search** across spaces, tabs, agents, recent spaces and the `herdr-app` commands.
+- **Live preview** (Space): what the terminal shows right now, or the last messages of a
+  hibernated session. Markdown is detected and rendered (tables, lists, code); ⌘M shows it raw.
+- **Send a message** to an open session straight from the preview, or **interrupt** its turn.
+- **New Claude** with a task: type the request and pick "Claude com a tarefa". The tab starts
+  unnamed and, a few seconds later, an AI gives it a short title based on the subject.
+- **Hibernated sessions** (optional, see below): list, peek, wake, and wake while sending a
+  message.
+- ⌘K opens all actions for the item; Tab switches the filter. Calling Cajado while the window is
+  open closes it.
 
-![Prévia de uma sessão hibernada](docs/cajado-previa.png)
+![Preview of a hibernated session](docs/cajado-previa.png)
 
-## Requisitos
+## Requirements
 
-- `herdr-app` e `hc` no `PATH` (o Herdr-app instalado e aberto).
-- Rust estável para compilar (`cargo build --release`).
-- Opcional: `claude` (Claude Code) para os títulos automáticos e para abrir sessões.
-- Opcional: `herdr-app-hibernar`, o script que hiberna e acorda sessões do Claude. Sem ele, o
-  grupo "Sessões hibernadas" fica vazio e as ações de hibernar não aparecem.
+- `herdr-app` and `hc` on the `PATH` (Herdr-app installed and running).
+- Stable Rust to build (`cargo build --release`).
+- Optional: `claude` (Claude Code) for automatic titles and for opening sessions.
+- Optional: `herdr-app-hibernar`, the script that hibernates and wakes Claude sessions. Without
+  it, the "Sessões hibernadas" group stays empty and the hibernate actions do not appear.
 
-## Instalar
+## Install
 
 ```sh
 cargo build --release
 ln -sf "$PWD/target/release/cajado" ~/.local/bin/cajado
 ```
 
-Atalho global:
+Global hotkey:
 
-- **macOS (Karabiner-Elements)**: `atalho/instalar.sh` cria Hyper+' (Caps Lock + aspa) e faz
-  backup do `karabiner.json` antes. `--tecla <nome>` escolhe outra tecla, `--remover` tira.
-  Sem Karabiner, `atalho/raycast-cajado.sh` é um Script Command do Raycast.
-- **Linux com Hyprland (config em Lua, como no Omarchy)**: `omarchy/cajado.lua` traz o atalho e
-  a regra da janela flutuante; ligue em `~/.config/hypr/` e carregue com
-  `pcall(require, "hypr.cajado")`. `omarchy/cajado.desktop` põe o Cajado na lista de apps
-  (troque `@HOME@` pela sua pasta pessoal). Em outro gerenciador, basta ligar uma tecla a `cajado` e
-  deixar a janela de classe `cajado` flutuando.
+- **macOS (Karabiner-Elements)**: `atalho/instalar.sh` creates Hyper+' (Caps Lock + quote) and
+  backs up `karabiner.json` first. `--tecla <name>` picks another key, `--remover` removes it.
+  Without Karabiner, `atalho/raycast-cajado.sh` is a Raycast Script Command.
+- **Linux with Hyprland (Lua config, as in Omarchy)**: `omarchy/cajado.lua` provides the hotkey
+  and the floating-window rule; wire it into `~/.config/hypr/` and load it with
+  `pcall(require, "hypr.cajado")`. `omarchy/cajado.desktop` adds Cajado to the app list
+  (replace `@HOME@` with your home folder). On another window manager, just bind a key to
+  `cajado` and keep the window of class `cajado` floating.
 
-Detalhes e teclas já verificadas: [atalho/LEIA-ME.md](atalho/LEIA-ME.md).
+Details and verified keys: [atalho/LEIA-ME.md](atalho/LEIA-ME.md) (in Portuguese).
 
-## Configuração
+## Configuration
 
-![Configurações](docs/cajado-configuracoes.png)
+![Settings](docs/cajado-configuracoes.png)
 
-A engrenagem no canto da janela (ou ⌘, / ctrl ,) abre as configurações: a tecla do atalho, como o
-Claude novo abre, o space padrão, a ordem dos grupos e o título automático. Elas ficam em
-`~/.config/cajado/config.json` (ou no caminho de `$CAJADO_CONFIG`), que também pode ser editado à
-mão. Modelo em [`config.exemplo.json`](config.exemplo.json):
+The gear in the window corner (or ⌘, / ctrl ,) opens the settings: the hotkey key, how a new
+Claude opens, the default space, the group order and the automatic title. They are stored in
+`~/.config/cajado/config.json` (or the path in `$CAJADO_CONFIG`), which can also be edited by
+hand. Template in [`config.exemplo.json`](config.exemplo.json):
 
-| chave | padrão | o que faz |
+| key | default | what it does |
 |---|---|---|
-| `shortcut_key` | `"quote"` | tecla do Hyper+tecla: `quote`, `return_or_enter`, `open_bracket`, `close_bracket`, `grave_accent_and_tilde` |
-| `claude_mode` | `"ask"` | como o Claude novo abre: `yolo` (`--dangerously-skip-permissions`), `accept_edits`, `plan` ou `ask` |
-| `default_space` | `""` | space onde um Claude novo abre (nome ou pasta); vazio = o space da tela |
-| `group_order` | agentes, hibernadas, spaces, tabs, recentes, comandos | ordem dos grupos na lista |
-| `auto_title` | `true` | dar título pelo assunto à tab nova com tarefa |
-| `title_model` | `"haiku"` | modelo do Claude que escreve esse título |
-| `ssh_host` | ausente | segunda máquina que o `atualizar.sh` também atualiza por ssh |
+| `shortcut_key` | `"quote"` | Hyper+key: `quote`, `return_or_enter`, `open_bracket`, `close_bracket`, `grave_accent_and_tilde` |
+| `claude_mode` | `"ask"` | how a new Claude opens: `yolo` (`--dangerously-skip-permissions`), `accept_edits`, `plan` or `ask` |
+| `default_space` | `""` | space where a new Claude opens (name or folder); empty = the space on screen |
+| `group_order` | agents, hibernated, spaces, tabs, recent, commands | order of the groups in the list |
+| `auto_title` | `true` | title the new tab by subject when it starts with a task |
+| `title_model` | `"haiku"` | Claude model that writes that title |
+| `ssh_host` | absent | second machine that `atualizar.sh` also updates over ssh |
 
-`cajado --check` mostra qual arquivo foi lido e onde um Claude novo vai abrir. Trocar a tecla pela
-engrenagem refaz a regra do Karabiner (macOS) ou recarrega o Hyprland (Linux, que lê
-`shortcut_key` em `omarchy/cajado.lua`).
+`cajado --check` shows which file was read and where a new Claude will open. Changing the key in
+the settings rewrites the Karabiner rule (macOS) or reloads Hyprland (Linux, which reads
+`shortcut_key` in `omarchy/cajado.lua`).
 
-## Manutenção em duas máquinas
+## Maintenance on two machines
 
-`./atualizar.sh` testa, compila e liga o binário neste computador. Com `ssh_host` definido, também
-copia o código para essa máquina, compila lá e liga o atalho do Hyprland.
-`--so-local` e `--so-remoto` fazem só um lado.
+`./atualizar.sh` tests, builds and links the binary on this computer. With `ssh_host` set, it
+also copies the code to that machine, builds there and wires the Hyprland hotkey.
+`--so-local` and `--so-remoto` do only one side.
 
-## Desenvolvimento
+## Development
 
-- `cargo test --release`: testes de unidade (markdown, títulos).
-- `cajado --demo --screenshot arquivo.png`: foto com dados de exemplo, sem tocar no Herdr real
-  (`--query`, `--filtro`, `--acoes`, `--previa` montam outros estados).
-- `tests/e2e.sh`: teste de ponta a ponta contra o Herdr-app real. Cria um space de teste em
-  segundo plano, roda as ações de verdade e fecha tudo no fim, sem mexer nos seus spaces.
+- `cargo test --release`: unit tests (markdown, titles).
+- `cajado --demo --screenshot file.png`: screenshot with sample data, without touching the real
+  Herdr (`--query`, `--filtro`, `--acoes`, `--previa` build other states).
+- `tests/e2e.sh`: end-to-end test against the real Herdr-app. Creates a test space in the
+  background, runs the real actions and closes everything at the end, without touching your spaces.
 
-## Licença
+## License
 
-MIT. Veja [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).
