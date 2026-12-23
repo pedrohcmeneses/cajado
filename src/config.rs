@@ -140,10 +140,11 @@ pub fn get() -> Config {
         return c;
     }
     let c = load();
-    if let Ok(mut g) = CFG.write() {
-        *g = Some(c.clone());
+    // Se outra thread leu ou salvou nesse meio-tempo, vale o que ela deixou.
+    match CFG.write() {
+        Ok(mut g) => g.get_or_insert(c).clone(),
+        Err(_) => c,
     }
-    c
 }
 
 /// Grava a configuração (mantendo chaves que o Cajado não conhece) e passa a usá-la.
@@ -219,7 +220,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&p, r#"{"ssh_host":"omarchy","default_space":"X"}"#).unwrap();
         std::env::set_var("CAJADO_CONFIG", &p);
-        let mut c = get();
+        let mut c = load(); // não get(): outro teste pode já ter lido a configuração
         assert_eq!(c.default_space, "X");
         c.group_order = vec!["commands".into(), "agents".into()];
         c.claude_mode = "plan".into();

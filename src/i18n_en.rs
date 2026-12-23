@@ -15,7 +15,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Mensagem para {}", "Message to {}"),
     ("Enviando…", "Sending…"),
     ("Acordar e mandar", "Wake and send"),
-    ("Acordando a sessão e enviando… (leva alguns segundos)", "Waking the session and sending… (takes a few seconds)"),
+    ("Acordando e enviando… (pode fechar a janela)", "Waking and sending… (you can close this)"),
     ("Configurações", "Settings"),
     ("Lendo o Herdr…", "Reading Herdr…"),
     ("Buscar sessões hibernadas, agentes, spaces, tabs ou comandos…", "Search hibernated sessions, agents, spaces, tabs or commands…"),

@@ -64,6 +64,11 @@ fn word_score(hay: &str, needle: &str, fuzzy: bool) -> i32 {
 /// Pontua um item: título pesa mais, depois subtítulo e palavras-chave.
 /// Toda palavra da busca precisa casar em algum campo.
 pub fn score(query_words: &[String], title: &str, subtitle: &str, keywords: &str) -> i32 {
+    score_with(query_words, title, subtitle, keywords, true)
+}
+
+/// O mesmo; `scattered` diz se letras salteadas no título também valem.
+pub fn score_with(query_words: &[String], title: &str, subtitle: &str, keywords: &str, scattered: bool) -> i32 {
     if query_words.is_empty() {
         return 1;
     }
@@ -72,7 +77,7 @@ pub fn score(query_words: &[String], title: &str, subtitle: &str, keywords: &str
     let k = fold(keywords);
     let mut total = 0;
     for w in query_words {
-        let st = word_score(&t, w, true) * 3;
+        let st = word_score(&t, w, scattered) * 3;
         let ss = word_score(&s, w, false) * 2;
         let sk = word_score(&k, w, false) * 2;
         let best = st.max(ss).max(sk);

@@ -73,6 +73,11 @@ fn main() -> eframe::Result {
                 let task = args.get(i + 2).cloned().unwrap_or_default();
                 std::process::exit(titulo::run(&tab, &task));
             }
+            // Processo de fundo que acorda uma hibernada e manda a mensagem (ver exec.rs).
+            "--acordar-e-mandar" => {
+                let session = args.get(i + 1).cloned().unwrap_or_default();
+                std::process::exit(exec::wake_and_send_process(&session));
+            }
             "--ler" => {
                 let alvo = args.get(i + 1).cloned().unwrap_or_default();
                 std::process::exit(ler(&alvo));

@@ -8,7 +8,7 @@ set -uo pipefail
 # Os rótulos que o teste procura estão em português, em qualquer sistema.
 export CAJADO_LANG=pt
 cd "$(dirname "$0")/.."
-L="$PWD/target/release/cajado"
+L="${CAJADO_BIN:-$PWD/target/release/cajado}"
 PASTA="$(cd .. && pwd)"
 NOME="teste-launcher-$(date +%H%M%S)"
 STATE="$HOME/.local/state/herdr-app-hibernacao/hibernadas.json"
@@ -109,4 +109,18 @@ T2=$(echo "$saida" | grep -o 'em t[0-9a-z]*' | cut -c4-)
 [ -n "$T2" ] && certo "acordou em $T2" || errado "não acordou"
 [ -n "$T2" ] && { espera_tela "$T2" "ACORDEIOK" 90 && certo "a resposta ACORDEIOK apareceu" || errado "sem resposta depois de acordar"; }
 jq -e --arg s "$SESSION" '.entradas[$s]' "$STATE" >/dev/null 2>&1 && errado "a sessão continua no estado" || certo "saiu do estado de hibernadas"
+
+passo "8. fechar o Cajado enquanto a sessão acorda: a mensagem chega do mesmo jeito"
+[ -n "$T2" ] && { espera_fim "$T2"; sleep 2; "$L" --rodar "$T2" "Hibernar" >/dev/null || errado "hibernar de novo recusou"; }
+SESSION=$(jq -r --arg s "$SPACE" '[.entradas[] | select(.space==$s)] | sort_by(.hibernated_at) | last | .session // empty' "$STATE")
+"$L" --rodar "$SESSION" "Acordar e mandar" "Responda apenas a palavra FECHEI seguida, sem espaço, da palavra OK." >/dev/null 2>&1 &
+janela=$!
+for _ in $(seq 1 50); do pgrep -f -- "--acordar-e-mandar $SESSION" >/dev/null && break; sleep 0.2; done
+kill -TERM "$janela" 2>/dev/null && certo "fechado no meio" || errado "terminou antes de ser fechado"
+chegou=""
+for _ in $(seq 1 90); do
+  for t in $(terminais); do "$L" --ler "$t" 2>/dev/null | grep -q FECHEIOK && { chegou=$t; break 2; }; done
+  sleep 1
+done
+[ -n "$chegou" ] && certo "a resposta FECHEIOK apareceu em $chegou" || errado "a mensagem não chegou"
 [ "$falhou" -eq 0 ]

@@ -26,24 +26,78 @@ pub fn run(action: &Action) -> Result<String, String> {
                 Err(first_line(&String::from_utf8_lossy(&out.stderr)))
             }
         }
-        Action::WakeAndSend { session, text } => {
-            let out = command("herdr-app-hibernar")
-                .args(["--acordar", session])
-                .output()
-                .map_err(|e| tr!("Não consegui rodar herdr-app-hibernar: {}", e))?;
-            let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-            if !out.status.success() {
-                return Err(first_line(&String::from_utf8_lossy(&out.stderr)));
-            }
-            let v: Value = serde_json::from_str(&stdout).map_err(|_| t("Acordou, mas não soube em qual terminal").to_string())?;
-            let t = v.get("terminal").and_then(|x| x.as_str()).ok_or(t("Acordou, mas não soube em qual terminal"))?.to_string();
-            if !v.get("pronto").and_then(|x| x.as_bool()).unwrap_or(false) {
-                wait_idle(&t, 45);
-            }
-            send(&t, text).map(|_| tr!("Sessão acordada em {} e mensagem enviada", t))
-        }
+        Action::WakeAndSend { session, text } => wake_and_send(session, text),
         // Copiar, formulário, recarregar e escrever são tratados na própria interface.
         Action::Copy(_) | Action::Form { .. } | Action::Reload | Action::Settings | Action::Compose => Ok(String::new()),
+    }
+}
+
+/// Acordar leva até 45 s, e a janela pode fechar antes. Por isso roda num processo à parte
+/// (`cajado --acordar-e-mandar <sessão>`, com o texto na entrada padrão), que segue sozinho.
+fn wake_and_send(session: &str, text: &str) -> Result<String, String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut c = std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+    c.args(["--acordar-e-mandar", session]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        c.process_group(0);
+    }
+    let mut child = c.spawn().map_err(|e| e.to_string())?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(first_line(&String::from_utf8_lossy(&out.stdout)))
+    } else {
+        Err(first_line(&String::from_utf8_lossy(&out.stderr)))
+    }
+}
+
+/// O processo à parte: conta o resultado à janela ou, se ela já fechou e deu erro, avisa pelo sistema.
+pub fn wake_and_send_process(session: &str) -> i32 {
+    use std::io::{Read, Write};
+    let mut text = String::new();
+    let result = std::io::stdin().read_to_string(&mut text).map_err(|e| e.to_string()).and_then(|_| wake_then_send(session, &text));
+    match result {
+        Ok(m) => {
+            let _ = writeln!(std::io::stdout(), "{m}");
+            0
+        }
+        Err(e) => {
+            if writeln!(std::io::stderr(), "{e}").is_err() {
+                notify(&e);
+            }
+            1
+        }
+    }
+}
+
+fn wake_then_send(session: &str, text: &str) -> Result<String, String> {
+    let out = command("herdr-app-hibernar")
+        .args(["--acordar", session])
+        .output()
+        .map_err(|e| tr!("Não consegui rodar herdr-app-hibernar: {}", e))?;
+    if !out.status.success() {
+        return Err(first_line(&String::from_utf8_lossy(&out.stderr)));
+    }
+    let v: Value = serde_json::from_slice(&out.stdout).map_err(|_| t("Acordou, mas não soube em qual terminal").to_string())?;
+    let t = v.get("terminal").and_then(|x| x.as_str()).ok_or(t("Acordou, mas não soube em qual terminal"))?.to_string();
+    if !v.get("pronto").and_then(|x| x.as_bool()).unwrap_or(false) {
+        wait_idle(&t, 45);
+    }
+    send(&t, text).map(|_| tr!("Sessão acordada em {} e mensagem enviada", t))
+}
+
+/// Aviso do sistema, para quando não há mais janela onde mostrar.
+fn notify(msg: &str) {
+    if cfg!(target_os = "macos") {
+        let script = ["on run argv", "display notification (item 1 of argv) with title \"Cajado\"", "end run"];
+        let _ = command("osascript").args(script.iter().flat_map(|l| ["-e", *l])).arg(msg).output();
+    } else {
+        let _ = command("notify-send").args(["-a", "Cajado", "-u", "critical", "Cajado", msg]).output();
     }
 }
 

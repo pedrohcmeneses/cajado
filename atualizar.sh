@@ -41,13 +41,17 @@ if [ -n "$OMARCHY" ]; then
   if ! ssh -o ConnectTimeout=6 -o BatchMode=yes "$HOST" true 2>/dev/null; then
     echo "   FALHOU: $HOST não respondeu por ssh (máquina desligada ou fora da rede?)"; falhou=1
   else
-    ssh "$HOST" "mkdir -p ~/$DEST"
-    rsync -a --delete --exclude target --exclude shots --exclude '*.png' "$APP/" "$HOST:$DEST/"
+    if ! { ssh "$HOST" "mkdir -p ~/$DEST" && rsync -a --delete --exclude target --exclude shots --exclude '*.png' "$APP/" "$HOST:$DEST/"; }; then
+      echo "   FALHOU: o código não foi copiado"; exit 1
+    fi
     ssh "$HOST" "bash -s" <<EOF
 set -e
 cd ~/$DEST
-cargo build --release -q 2>&1 | grep -E '^error' -A5 || true
-test -x target/release/cajado || { echo '   FALHOU: a compilação no Omarchy não gerou o binário'; exit 1; }
+# O binário antigo continua lá quando a compilação falha: quem diz se deu certo é o cargo.
+if ! saida=\$(cargo build --release -q 2>&1 </dev/null); then
+  echo "\$saida" | grep -E '^error' -A5 || echo "\$saida" | tail -5
+  echo '   FALHOU: não compilou; segue valendo o binário antigo'; exit 1
+fi
 mkdir -p ~/.local/bin ~/.config/hypr
 ln -sf ~/$DEST/target/release/cajado ~/.local/bin/cajado
 ln -sf ~/$DEST/omarchy/cajado.lua ~/.config/hypr/cajado.lua
@@ -63,4 +67,4 @@ EOF
   fi
 fi
 
-[ "$falhou" -eq 0 ] && echo "pronto${HOST:+: os dois estão na mesma versão}" || { echo "terminou com falhas"; exit 1; }
+[ "$falhou" -eq 0 ] && echo "pronto$([ -n "$MAC" ] && [ -n "$OMARCHY" ] && echo ": os dois estão na mesma versão")" || { echo "terminou com falhas"; exit 1; }

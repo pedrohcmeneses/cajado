@@ -99,6 +99,8 @@ also copies the code to that machine, builds there and wires the Hyprland hotkey
 - `cargo test --release`: unit tests (markdown, titles, language choice and translation coverage).
 - `cajado --demo --screenshot file.png`: screenshot with sample data, without touching the real
   Herdr (`--query`, `--filtro`, `--acoes`, `--previa` build other states).
+- `tests/falhas.sh`: what happens when something fails halfway (window closed while a session wakes,
+  failed update), against a fake Herdr in a temporary folder.
 - `tests/e2e.sh`: end-to-end test against the real Herdr-app. Creates a test space in the
   background, runs the real actions and closes everything at the end, without touching your spaces.
 

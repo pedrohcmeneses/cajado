@@ -98,6 +98,8 @@ copia o código para essa máquina, compila lá e liga o atalho do Hyprland.
 - `cargo test --release`: testes de unidade (markdown, títulos, escolha do idioma e cobertura das traduções).
 - `cajado --demo --screenshot arquivo.png`: foto com dados de exemplo, sem tocar no Herdr real
   (`--query`, `--filtro`, `--acoes`, `--previa` montam outros estados).
+- `tests/falhas.sh`: o que acontece quando algo falha no meio (janela fechada enquanto a sessão
+  acorda, atualização que não compila), com um Herdr de mentira numa pasta temporária.
 - `tests/e2e.sh`: teste de ponta a ponta contra o Herdr-app real. Cria um space de teste em
   segundo plano, roda as ações de verdade e fecha tudo no fim, sem mexer nos seus spaces.
 

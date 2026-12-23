@@ -186,13 +186,15 @@ pub struct LauncherApp {
     /// Atalho de comando (Ctrl/⌘ + tecla) cuja tecla ainda está apertada: a repetição automática
     /// dela não pode reaparecer como atalho nem como letra digitada (ver `swallow_repeats`).
     held_cmd: Option<Key>,
+    /// Uma ação falhou e a janela ainda não teve foco depois disso: não fecha antes de você ver.
+    unseen_error: bool,
 }
 
 impl LauncherApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, demo: bool, shot: Option<Shot>, preset: Preset) -> Self {
-        setup_style(&cc.egui_ctx);
+    /// Tudo no estado inicial, ainda sem ler o Herdr.
+    fn blank(demo: bool, shot: Option<Shot>) -> Self {
         let (tx, rx) = channel();
-        let mut app = Self {
+        Self {
             snap: Snapshot::default(),
             items: vec![],
             loading: true,
@@ -215,8 +217,14 @@ impl LauncherApp {
             shot,
             navigating: false,
             held_cmd: None,
+            unseen_error: false,
             preview_on_start: false,
-        };
+        }
+    }
+
+    pub fn new(cc: &eframe::CreationContext<'_>, demo: bool, shot: Option<Shot>, preset: Preset) -> Self {
+        setup_style(&cc.egui_ctx);
+        let mut app = Self::blank(demo, shot);
         if demo {
             app.set_snapshot(model::load_demo());
             app.loading = false;
@@ -312,7 +320,8 @@ impl LauncherApp {
                                 p.fetched = None;
                             }
                         }
-                        if woke {
+                        // O formulário esperou o resultado aberto (ver `stays_open`).
+                        if woke || matches!(self.mode, Mode::Form { .. }) {
                             self.mode = Mode::List;
                         }
                     }
@@ -329,7 +338,10 @@ impl LauncherApp {
                                 self.reload(ctx);
                             }
                         }
-                        Err(e) => self.toast = Some((e, false, Instant::now())),
+                        Err(e) => {
+                            self.toast = Some((e, false, Instant::now()));
+                            self.unseen_error = true;
+                        }
                     }
                 }
             }
@@ -355,11 +367,16 @@ impl LauncherApp {
         }
 
         let mut scored: Vec<(i32, Item)> = Vec::new();
-        if self.scope == Scope::All {
+        // Antes da primeira leitura não há linhas: senão o Enter rodaria "Claude com a tarefa …"
+        // com o que era só uma busca.
+        if self.scope == Scope::All && !self.items.is_empty() {
             for it in items::create_items(&self.query, &self.snap) {
                 scored.push((1, it));
             }
         }
+        // Letras salteadas só valem quando nada tem a palavra digitada.
+        let score = |it: &Item, scattered: bool| search::score_with(&words, &it.title, &it.subtitle, &it.keywords, scattered);
+        let scattered = !self.items.iter().any(|it| self.scope.admits(it.kind) && score(it, false) > 0);
         for it in &self.items {
             if !self.scope.admits(it.kind) {
                 continue;
@@ -368,7 +385,7 @@ impl LauncherApp {
             if empty && self.scope == Scope::All && matches!(it.kind, Kind::Tab | Kind::Command) {
                 continue;
             }
-            let sc = search::score(&words, &it.title, &it.subtitle, &it.keywords);
+            let sc = score(it, scattered);
             if sc > 0 {
                 scored.push((sc + if empty { it.boost } else { it.boost / 10 }, it.clone()));
             }
@@ -446,6 +463,29 @@ impl LauncherApp {
     // Ações
     // ------------------------------------------------------------------------------------------
 
+    /// Recebe o foco da janela a cada quadro; `true` = hora de fechar.
+    fn on_focus(&mut self, focused: Option<bool>) -> bool {
+        match focused {
+            Some(true) => {
+                self.had_focus = true;
+                if std::mem::take(&mut self.unseen_error) {
+                    if let Some(t) = &mut self.toast {
+                        t.2 = Instant::now(); // o tempo de leitura conta a partir de agora
+                    }
+                }
+            }
+            Some(false) => return self.had_focus && self.busy.is_none() && !self.unseen_error,
+            None => {}
+        }
+        false
+    }
+
+    /// A tela atual continua aberta enquanto a ação roda? Onde há texto digitado, sim: se der
+    /// erro, o texto ainda está lá.
+    fn stays_open(&self, action: &Action) -> bool {
+        matches!(self.mode, Mode::Form { .. }) || matches!(action, Action::Send { .. } | Action::WakeAndSend { .. } | Action::Interrupt(_))
+    }
+
     fn trigger(&mut self, ctx: &egui::Context, def: ActionDef, item_key: String) {
         if self.busy.is_some() {
             return;
@@ -488,7 +528,7 @@ impl LauncherApp {
             }
             _ => {}
         }
-        if !matches!(def.action, Action::Send { .. } | Action::Interrupt(_)) {
+        if !self.stays_open(&def.action) {
             self.mode = Mode::List;
         }
         if self.demo {
@@ -693,7 +733,7 @@ impl LauncherApp {
                         Preview::Hibernated { session, .. } => (
                             Action::WakeAndSend { session: session.clone(), text },
                             i18n::t("Acordar e mandar").to_string(),
-                            i18n::t("Acordando a sessão e enviando… (leva alguns segundos)").to_string(),
+                            i18n::t("Acordando e enviando… (pode fechar a janela)").to_string(),
                         ),
                         Preview::Text(_) => unreachable!(),
                     };
@@ -812,10 +852,9 @@ impl eframe::App for LauncherApp {
 
         // Fecha ao perder o foco, como um launcher (só depois de ter tido foco).
         if self.shot.is_none() {
-            match ctx.input(|i| i.viewport().focused) {
-                Some(true) => self.had_focus = true,
-                Some(false) if self.had_focus && self.busy.is_none() => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                _ => {}
+            let focused = ctx.input(|i| i.viewport().focused);
+            if self.on_focus(focused) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
 
@@ -1507,7 +1546,7 @@ impl LauncherApp {
             let secs = since.elapsed().as_secs();
             (if secs >= 2 { format!("{b} {secs}s") } else { b.clone() }, GOLD)
         } else if let Some((t, ok, at)) = &self.toast {
-            if at.elapsed() < Duration::from_secs(if *ok { 4 } else { 10 }) || self.confirm.is_some() {
+            if at.elapsed() < Duration::from_secs(if *ok { 4 } else { 10 }) || self.confirm.is_some() || self.unseen_error {
                 (t.clone(), if *ok { FOAM } else { LOVE })
             } else {
                 (self.idle_status(), MUTED)
@@ -1904,4 +1943,115 @@ fn demo_transcript() -> String {
 | Origem | Notas | Situação |\n|---|---|---|\n| Antigo | 1.284 | migradas |\n| Sem data | 3 | revisar |\n\n\
 > Nada foi apagado do banco antigo.\n\n\
 ── Você ──\nÓtimo, amanhã eu reviso as três.").into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn press(app: &mut LauncherApp, key: Key) {
+        let ctx = egui::Context::default();
+        let ev = egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        ctx.begin_pass(egui::RawInput { events: vec![ev], ..Default::default() });
+        app.keys(&ctx);
+        ctx.end_pass().textures_delta.clear();
+    }
+
+    fn search_for(app: &mut LauncherApp, q: &str) {
+        app.query = q.into();
+        app.refresh_visible();
+    }
+
+    fn hibernated_titles(app: &LauncherApp) -> Vec<String> {
+        app.visible.iter().filter(|i| i.kind == Kind::Hibernated).map(|i| i.title.clone()).collect()
+    }
+
+    fn with_hibernated(titles: &[&str]) -> LauncherApp {
+        let mut snap = model::load_demo();
+        let base = snap.hibernated[0].clone();
+        snap.hibernated = titles.iter().map(|t| model::Hibernated { title: (*t).into(), ..base.clone() }).collect();
+        let mut app = LauncherApp::blank(true, None);
+        app.set_snapshot(snap);
+        app
+    }
+
+    fn form(value: &str) -> Mode {
+        let def = ActionDef::plain("x", Action::Seq(vec![]));
+        let fields = vec![FormField { name: "task".into(), required: true, value: value.into() }];
+        Mode::Form { def, cmd: "tab.new".into(), about: String::new(), fields, focus: 0, first: false }
+    }
+
+    fn form_text(app: &LauncherApp) -> Option<&str> {
+        match &app.mode {
+            Mode::Form { fields, .. } => Some(&fields[0].value),
+            _ => None,
+        }
+    }
+
+    fn finish(app: &mut LauncherApp, result: Result<String, String>) {
+        let mut def = ActionDef::plain("x", Action::Seq(vec![]));
+        def.close_after = false;
+        app.tx.send(Msg::Done { def, result }).unwrap();
+        app.poll(&egui::Context::default());
+    }
+
+    #[test]
+    fn enter_antes_de_a_lista_chegar_nao_roda_nada() {
+        let mut app = LauncherApp::blank(true, None);
+        search_for(&mut app, "orq");
+        press(&mut app, Key::Enter);
+        assert!(app.toast.is_none(), "rodou: {:?}", app.toast.map(|t| t.0));
+
+        app.set_snapshot(model::load_demo());
+        app.refresh_visible();
+        assert_eq!(app.visible[0].title, "Orquestrador", "com a lista, o primeiro é o que existe no Herdr");
+    }
+
+    #[test]
+    fn letras_salteadas_nao_aparecem_quando_ha_a_palavra() {
+        let mut app = with_hibernated(&["Lista de leituras azuis", "Luz da sala"]);
+        search_for(&mut app, "luz");
+        assert_eq!(hibernated_titles(&app), ["Luz da sala"]);
+    }
+
+    #[test]
+    fn letras_salteadas_valem_quando_nada_tem_a_palavra() {
+        let mut app = with_hibernated(&["Acordar cedo"]);
+        search_for(&mut app, "acdr");
+        assert_eq!(hibernated_titles(&app), ["Acordar cedo"]);
+    }
+
+    #[test]
+    fn formulario_guarda_o_texto_se_o_comando_falhar() {
+        let mut app = LauncherApp::blank(false, None);
+        app.mode = form("pedido longo");
+        app.trigger(&egui::Context::default(), ActionDef::plain("x", Action::Seq(vec![])), String::new());
+        assert_eq!(form_text(&app), Some("pedido longo"), "enquanto roda");
+
+        // O resultado de verdade (Seq vazia dá certo) é trocado pelo que o teste manda.
+        (app.tx, app.rx) = channel();
+        app.demo = true;
+        finish(&mut app, Err("o Herdr recusou".into()));
+        assert_eq!(form_text(&app), Some("pedido longo"), "depois do erro");
+        finish(&mut app, Ok(String::new()));
+        assert_eq!(form_text(&app), None, "deu certo: volta à lista");
+    }
+
+    #[test]
+    fn acordar_e_mandar_guarda_o_texto_ate_dar_certo() {
+        let app = LauncherApp::blank(true, None);
+        assert!(app.stays_open(&Action::WakeAndSend { session: "s".into(), text: "oi".into() }));
+    }
+
+    #[test]
+    fn erro_com_a_janela_sem_foco_fica_na_tela() {
+        let mut app = LauncherApp::blank(true, None);
+        app.on_focus(Some(true));
+        app.busy = Some(("…".into(), Instant::now()));
+        assert!(!app.on_focus(Some(false)), "ocupado: espera");
+        finish(&mut app, Err("falhou".into()));
+        assert!(!app.on_focus(Some(false)), "o erro ainda não foi visto");
+        assert!(!app.on_focus(Some(true)));
+        assert!(app.on_focus(Some(false)), "visto: volta a fechar ao perder o foco");
+    }
 }
