@@ -15,6 +15,8 @@ pub enum Kind {
     Tab,
     Recent,
     Command,
+    /// Conversa achada pelo texto (busca do Orca).
+    Conversation,
 }
 
 impl Kind {
@@ -27,6 +29,7 @@ impl Kind {
             Kind::Tab => i18n::t("Tabs"),
             Kind::Recent => i18n::t("Spaces recentes"),
             Kind::Command => i18n::t("Comandos do Herdr"),
+            Kind::Conversation => i18n::t("Conversas (Orca)"),
         }
     }
     pub fn order(self) -> usize {
@@ -39,6 +42,8 @@ impl Kind {
             Kind::Tab => crate::config::get().group_pos("tabs"),
             Kind::Recent => crate::config::get().group_pos("recent"),
             Kind::Command => crate::config::get().group_pos("commands"),
+            // Chegam depois das outras linhas: sempre no fim, para nada mudar de lugar na tela.
+            Kind::Conversation => usize::MAX,
         }
     }
 }
@@ -52,10 +57,11 @@ pub enum Scope {
     Spaces,
     Tabs,
     Commands,
+    Conversations,
 }
 
 impl Scope {
-    pub const ALL: [Scope; 6] = [Scope::All, Scope::Agents, Scope::Hibernated, Scope::Spaces, Scope::Tabs, Scope::Commands];
+    pub const ALL: [Scope; 7] = [Scope::All, Scope::Agents, Scope::Hibernated, Scope::Spaces, Scope::Tabs, Scope::Commands, Scope::Conversations];
     pub fn label(self) -> &'static str {
         match self {
             Scope::All => i18n::t("Tudo"),
@@ -64,6 +70,7 @@ impl Scope {
             Scope::Spaces => i18n::t("Spaces"),
             Scope::Tabs => i18n::t("Tabs"),
             Scope::Commands => i18n::t("Comandos"),
+            Scope::Conversations => i18n::t("Conversas"),
         }
     }
     /// Nome fixo do filtro (igual em qualquer idioma), aceito por `--filtro`.
@@ -75,6 +82,7 @@ impl Scope {
             Scope::Spaces => "spaces",
             Scope::Tabs => "tabs",
             Scope::Commands => "commands",
+            Scope::Conversations => "conversations",
         }
     }
     pub fn admits(self, k: Kind) -> bool {
@@ -85,6 +93,7 @@ impl Scope {
             Scope::Spaces => matches!(k, Kind::Space | Kind::Recent),
             Scope::Tabs => k == Kind::Tab,
             Scope::Commands => k == Kind::Command,
+            Scope::Conversations => k == Kind::Conversation,
         }
     }
 }
@@ -120,6 +129,8 @@ pub enum Action {
     WakeAndSend { session: String, text: String },
     /// `hc interrupt <t>`: aperta a tecla de parar do agente.
     Interrupt(String),
+    /// Mostra um chat do Orca, no Orca.
+    OrcaChat(crate::orca::Chat),
 }
 
 /// O que a prévia (Espaço) mostra.
@@ -129,8 +140,34 @@ pub enum Preview {
     Terminal { id: String },
     /// Últimas mensagens do histórico de uma sessão hibernada.
     Hibernated { session: String },
+    /// Conversa achada pelo texto: as mensagens a partir do trecho.
+    Conversation(Conversation),
     /// Texto pronto (spaces, tabs, comandos).
     Text(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct Conversation {
+    pub session: String,
+    /// O id do chat no Orca, para ler por ele quando não há histórico em disco.
+    pub chat: Option<String>,
+    pub file: Option<std::path::PathBuf>,
+    pub at: Option<String>,
+    pub excerpt: crate::orca::Excerpt,
+    pub reply: Reply,
+}
+
+/// O que acontece com uma mensagem escrita na prévia de uma conversa.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Reply {
+    /// Não dá para continuar daqui (só ler).
+    No,
+    Terminal(String),
+    Wake(String),
+    /// Retoma numa tab nova (os argumentos de `tab.new`), já com a mensagem.
+    Resume(Value),
+    /// O mesmo, numa cópia: a original segue intacta.
+    Copy(Value),
 }
 
 /// O space padrão para Claude novo (`default_space` na configuração, por pasta ou nome);
@@ -250,6 +287,7 @@ pub enum Badge {
     Recent,
     Command,
     Plus,
+    Chat,
 }
 
 #[derive(Clone, Debug)]
@@ -663,6 +701,167 @@ pub fn build(snap: &Snapshot) -> Vec<Item> {
     items
 }
 
+/// O space local cuja pasta é a desta conversa, ou a mais próxima acima dela.
+fn space_of<'a>(snap: &'a Snapshot, cwd: &str) -> Option<&'a crate::model::Space> {
+    snap.spaces
+        .iter()
+        .filter(|s| s.machine.is_none() && !s.id.contains('/') && !s.folder.is_empty())
+        .filter(|s| std::path::Path::new(cwd).starts_with(&s.folder))
+        .max_by_key(|s| s.folder.len())
+}
+
+/// Uma conversa achada pelo Orca vira linha. `items` são as linhas do Herdr: se a conversa já está
+/// lá (hibernada ou num terminal), as ações são as mesmas de lá.
+pub fn conversation(h: &crate::orca::Hit, items: &[Item], snap: &Snapshot, cfg: &crate::config::Config, now: i64) -> Item {
+    use crate::orca::Place;
+    let private = cfg.private_folder(&h.cwd);
+    let title = if private.is_some() { i18n::t("Conversa reservada").to_string() } else { h.title.clone() };
+    let folder = match private {
+        Some(p) => p.to_string(),
+        None if h.cwd.is_empty() => i18n::t("pasta desconhecida").into(),
+        None => folder_name(&h.cwd),
+    };
+
+    let read = ActionDef::new(i18n::t("Ler a conversa"), Action::Compose).help(i18n::t("Mostra as mensagens a partir do trecho encontrado."));
+    let hibernated = items.iter().find(|it| matches!(&it.preview, Preview::Hibernated { session } if *session == h.session));
+    let (actions, reply, state, accent) = if let Place::Terminal(term) = &h.place {
+        let row = items.iter().find(|it| matches!(&it.preview, Preview::Terminal { id } if id == term));
+        let actions = row.map(|it| it.actions.clone()).unwrap_or_else(|| {
+            vec![ActionDef::new(i18n::t("Ir até este terminal"), do_("agent.focus", json!({"terminal": term}))).raise()]
+        });
+        (actions, Reply::Terminal(term.clone()), i18n::t("aberta"), Accent::Foam)
+    } else if let Some(row) = hibernated {
+        (row.actions.clone(), Reply::Wake(h.session.clone()), i18n::t("hibernada"), Accent::Iris)
+    } else {
+        let mut actions = Vec::new();
+        if let Some(chat) = &h.chat {
+            let folder_there = chat.workspace.split_once("::").is_some_and(|(_, p)| std::path::Path::new(p).is_dir());
+            if chat.bot.is_some() {
+                actions.push(ActionDef::new(i18n::t("Abrir este chat no Orca"), Action::OrcaChat(chat.clone())).raise().help(i18n::t("Leva o Orca até este chat e fecha o launcher.")));
+            } else if folder_there {
+                actions.push(
+                    ActionDef::new(i18n::t("Abrir o workspace no Orca"), Action::OrcaChat(chat.clone()))
+                        .raise()
+                        .help(i18n::t("Leva o Orca até o workspace em que este chat aconteceu e fecha o launcher.")),
+                );
+            }
+        }
+        let open = |argv: Vec<String>| {
+            let name: String = if private.is_some() { folder.clone() } else { title.chars().take(48).collect() };
+            let mut v = json!({"name": name, "folder": h.cwd, "argv": argv});
+            if let Some(sp) = space_of(snap, &h.cwd).or_else(|| claude_space(snap)) {
+                v["space"] = json!(sp.id);
+            }
+            v
+        };
+        let claude = |extra: &[&str]| {
+            let mut argv = cfg.claude_argv();
+            argv.extend(["--resume", h.session.as_str()].iter().chain(extra).map(|x| x.to_string()));
+            open(argv)
+        };
+        let mut reply = Reply::No;
+        // Duas janelas na mesma conversa embaralham o histórico: aberta em outro lugar ou chat do
+        // Orca, só em cópia.
+        let claude_history = h.agent == "claude" && h.file.is_some();
+        if h.cwd_exists && h.chat.is_none() && h.place == Place::Closed {
+            let args = if h.agent == "claude" && !claude_history {
+                None
+            } else if claude_history {
+                let args = claude(&[]);
+                reply = Reply::Resume(args.clone());
+                Some(args)
+            } else {
+                h.resume.clone().map(|cmd| open(vec![std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into()), "-lc".into(), cmd]))
+            };
+            if let Some(args) = args {
+                let mut quiet = args.clone();
+                quiet["focus"] = json!(false);
+                actions.push(ActionDef::new(i18n::t("Retomar no Herdr"), do_("tab.new", args)).raise().help(i18n::t("Abre uma tab com a conversa, na pasta em que ela nasceu, com todo o histórico.")));
+                actions.push(ActionDef::new(i18n::t("Retomar sem trocar de tela"), do_("tab.new", quiet)).stay().help(i18n::t("Abre a tab no fim do space e você continua onde está.")));
+            }
+        }
+        if h.cwd_exists && claude_history {
+            let args = claude(&["--fork-session"]);
+            if reply == Reply::No {
+                reply = Reply::Copy(args.clone());
+            }
+            actions.push(ActionDef::new(i18n::t("Continuar numa cópia no Herdr"), do_("tab.new", args)).raise().help(i18n::t("Abre uma conversa nova com o mesmo histórico; a original fica como está.")));
+        }
+        let (state, accent) = match (&h.chat, &h.place) {
+            (Some(_), _) => ("chat", Accent::Gold),
+            (_, Place::Elsewhere) => (i18n::t("aberta"), Accent::Foam),
+            _ => ("", Accent::Muted),
+        };
+        actions.push(read);
+        actions.push(ActionDef::new(i18n::t("Copiar ID da sessão"), Action::Copy(h.session.clone())).stay());
+        if let Some(cmd) = &h.resume {
+            actions.push(ActionDef::new(i18n::t("Copiar comando de retomada"), Action::Copy(cmd.clone())).stay());
+        }
+        (actions, reply, state, accent)
+    };
+    let agent = match h.agent.as_str() {
+        "claude" | "" => String::new(),
+        other => {
+            let mut c = pretty_app(other).chars().collect::<Vec<_>>();
+            c[0] = c[0].to_ascii_uppercase();
+            c.into_iter().collect()
+        }
+    };
+    let label = [agent.as_str(), state, &crate::orca::age(now - h.updated)].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+    Item {
+        kind: Kind::Conversation,
+        badge: Badge::Chat,
+        title,
+        subtitle: folder,
+        keywords: String::new(),
+        accessory: Some((label, accent)),
+        actions,
+        boost: 0,
+        preview: Preview::Conversation(Conversation {
+            session: h.session.clone(),
+            chat: h.chat.as_ref().map(|c| c.id.clone()),
+            file: h.file.clone(),
+            at: h.at.clone(),
+            excerpt: if private.is_some() { vec![] } else { h.excerpt.clone() },
+            reply,
+        }),
+    }
+}
+
+/// Esta ação abre a própria conversa (não uma cópia) numa tab?
+pub fn resumes(action: &Action, h: &crate::orca::Hit) -> bool {
+    let Action::Do { args, .. } = action else { return false };
+    let argv: Vec<&str> = args["argv"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let its_own = argv.windows(2).any(|w| w == ["--resume", h.session.as_str()]) || h.resume.as_deref().is_some_and(|r| argv.contains(&r));
+    its_own && !argv.contains(&"--fork-session")
+}
+
+/// A ação de mandar um texto pela prévia: (ação, rótulo, o que o rodapé mostra enquanto roda).
+pub fn reply(preview: &Preview, text: &str) -> Option<(Action, String, String)> {
+    let to = match preview {
+        Preview::Terminal { id } => Reply::Terminal(id.clone()),
+        Preview::Hibernated { session } => Reply::Wake(session.clone()),
+        Preview::Conversation(c) => c.reply.clone(),
+        Preview::Text(_) => Reply::No,
+    };
+    let text = text.to_string();
+    let with_task = |mut args: Value, text: String| {
+        args["task"] = json!(text);
+        do_("tab.new", args)
+    };
+    Some(match to {
+        Reply::No => return None,
+        Reply::Terminal(id) => (Action::Send { terminal: id.clone(), text }, tr!("Mensagem para {}", id), i18n::t("Enviando…").into()),
+        Reply::Wake(session) => (
+            Action::WakeAndSend { session, text },
+            i18n::t("Acordar e mandar").into(),
+            i18n::t("Acordando e enviando… (pode fechar a janela)").into(),
+        ),
+        Reply::Resume(args) => (with_task(args, text), i18n::t("Retomar e mandar").into(), i18n::t("Retomando a conversa…").into()),
+        Reply::Copy(args) => (with_task(args, text), i18n::t("Copiar a conversa e mandar").into(), i18n::t("Abrindo a cópia…").into()),
+    })
+}
+
 /// Linhas que dependem do que foi digitado ("Novo space “x”").
 pub fn create_items(query: &str, snap: &Snapshot) -> Vec<Item> {
     let q = query.trim();
@@ -879,4 +1078,147 @@ fn tab_preview(t: &Tab, snap: &Snapshot) -> String {
         out.push_str(&format!("{}\n", tr!("☾ {}   hibernada desde {}", h.title, h.desde)));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::orca::{Chat, Hit, Place};
+
+    fn hit() -> Hit {
+        Hit {
+            agent: "claude".into(),
+            session: "s1".into(),
+            title: "Atalho do teclado".into(),
+            cwd: "/Users/demo/Projetos/site/src".into(),
+            cwd_exists: true,
+            updated: 0,
+            excerpt: vec![("o ".into(), false), ("Karabiner".into(), true)],
+            at: Some("2026-12-01T10:00:00.000Z".into()),
+            resume: Some("cd '/x' && claude --resume 's1'".into()),
+            file: Some("/tmp/s1.jsonl".into()),
+            chat: None,
+            place: Place::Closed,
+        }
+    }
+    fn cfg() -> Config {
+        Config { claude_mode: "plan".into(), private_folders: vec!["Clínica".into()], ..Default::default() }
+    }
+    fn row(h: &Hit) -> Item {
+        let snap = load_demo();
+        conversation(h, &build(&snap), &snap, &cfg(), 7200)
+    }
+    fn tab_new(a: &Action) -> &Value {
+        match a {
+            Action::Do { cmd, args } if cmd == "tab.new" => args,
+            other => panic!("esperava tab.new, veio {other:?}"),
+        }
+    }
+    fn reply_of(it: &Item) -> &Reply {
+        match &it.preview {
+            Preview::Conversation(c) => &c.reply,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn conversa_fechada_retoma_no_space_da_pasta() {
+        let it = row(&hit());
+        let args = tab_new(&it.actions[0].action);
+        assert_eq!(args["argv"], json!(["claude", "--permission-mode", "plan", "--resume", "s1"]));
+        assert_eq!(args["folder"], "/Users/demo/Projetos/site/src", "o --resume só acha a conversa na pasta dela");
+        assert_eq!(args["space"], "sp2", "o space “site” contém a pasta");
+        assert_eq!(args["name"], "Atalho do teclado");
+        assert!(it.actions[0].raise && it.actions[0].close_after);
+        assert_eq!(reply_of(&it), &Reply::Resume(args.clone()));
+        assert_eq!(it.accessory.as_ref().unwrap().0, crate::orca::age(7200));
+    }
+
+    #[test]
+    fn conversa_hibernada_acorda_em_vez_de_abrir_outra() {
+        let it = row(&Hit { session: "a1".into(), ..hit() });
+        assert!(matches!(&it.actions[0].action, Action::Hibernar(a) if a[..2] == ["--acordar", "a1"]), "{:?}", it.actions[0]);
+        assert_eq!(reply_of(&it), &Reply::Wake("a1".into()));
+    }
+
+    #[test]
+    fn conversa_aberta_no_herdr_leva_ao_terminal() {
+        let it = row(&Hit { place: Place::Terminal("t12".into()), ..hit() });
+        assert!(matches!(&it.actions[0].action, Action::Do { cmd, args } if cmd == "agent.focus" && args["terminal"] == "t12"), "{:?}", it.actions[0]);
+        assert_eq!(reply_of(&it), &Reply::Terminal("t12".into()));
+    }
+
+    #[test]
+    fn conversa_aberta_fora_do_herdr_so_continua_em_copia() {
+        let it = row(&Hit { place: Place::Elsewhere, ..hit() });
+        let args = tab_new(&it.actions[0].action);
+        assert_eq!(args["argv"], json!(["claude", "--permission-mode", "plan", "--resume", "s1", "--fork-session"]));
+        assert_eq!(reply_of(&it), &Reply::Copy(args.clone()));
+        let resumes_original = |a: &ActionDef| matches!(&a.action, Action::Do { args, .. } if !args["argv"].as_array().unwrap().contains(&json!("--fork-session")));
+        assert!(!it.actions.iter().any(resumes_original), "duas janelas na mesma conversa");
+    }
+
+    #[test]
+    fn chat_do_orca_abre_no_orca_e_a_copia_fica_de_segunda_opcao() {
+        let dir = std::env::temp_dir().display().to_string();
+        let chat = |workspace: String, bot: Option<&str>| Hit { chat: Some(Chat { id: "c1".into(), workspace, bot: bot.map(String::from) }), resume: None, ..hit() };
+        for h in [chat(format!("repo::{dir}"), None), chat("folder:1".into(), Some("Inácio"))] {
+            let it = row(&h);
+            assert!(matches!(&it.actions[0].action, Action::OrcaChat(c) if Some(c) == h.chat.as_ref()), "{:?}", it.actions[0]);
+            assert!(tab_new(&it.actions[1].action)["argv"].as_array().unwrap().contains(&json!("--fork-session")));
+        }
+        for h in [chat("repo::/nao/existe/mais".into(), None), chat("folder:1".into(), None)] {
+            assert!(tab_new(&row(&h).actions[0].action)["argv"].as_array().unwrap().contains(&json!("--fork-session")), "sem onde abrir no Orca, o Enter continua na cópia");
+        }
+    }
+
+    #[test]
+    fn pasta_apagada_so_deixa_ler() {
+        let it = row(&Hit { cwd_exists: false, ..hit() });
+        assert!(matches!(it.actions[0].action, Action::Compose));
+        assert_eq!(reply_of(&it), &Reply::No);
+        assert!(!it.actions.iter().any(|a| matches!(a.action, Action::Do { .. })));
+    }
+
+    #[test]
+    fn sem_historico_em_disco_nao_oferece_retomar_nem_copiar() {
+        let chat = Some(Chat { id: "c1".into(), workspace: "folder:1".into(), bot: None });
+        for h in [Hit { file: None, ..hit() }, Hit { file: None, chat, resume: None, ..hit() }] {
+            let it = row(&h);
+            assert!(matches!(it.actions[0].action, Action::Compose), "o Claude responderia “No conversation found”: {:?}", it.actions[0]);
+            assert_eq!(reply_of(&it), &Reply::No);
+        }
+    }
+
+    #[test]
+    fn outro_agente_retoma_com_o_comando_do_orca() {
+        let it = row(&Hit { agent: "codex".into(), resume: Some("cd '/x' && codex resume 'c1'".into()), ..hit() });
+        let argv = tab_new(&it.actions[0].action)["argv"].as_array().unwrap().clone();
+        assert_eq!(argv[1..], [json!("-lc"), json!("cd '/x' && codex resume 'c1'")]);
+        assert!(it.accessory.as_ref().unwrap().0.contains("Codex"));
+        assert_eq!(reply_of(&it), &Reply::No);
+    }
+
+    #[test]
+    fn pasta_reservada_nao_mostra_titulo_trecho_nem_subpasta() {
+        let h = Hit { title: "Consulta de Maria".into(), cwd: "/Users/demo/Clinica/Adultos/Maria da Silva".into(), excerpt: vec![("Maria".into(), true)], ..hit() };
+        let it = row(&h);
+        let Preview::Conversation(c) = &it.preview else { panic!() };
+        assert!(c.excerpt.is_empty());
+        for text in [&it.title, &it.subtitle, &tab_new(&it.actions[0].action)["name"].to_string()] {
+            assert!(!text.contains("Maria"), "{text}");
+        }
+        assert!(it.subtitle.contains("Clínica"));
+    }
+
+    #[test]
+    fn mensagem_na_previa_retoma_ja_com_o_texto() {
+        let (action, ..) = reply(&row(&hit()).preview, "continue").unwrap();
+        assert_eq!(tab_new(&action)["task"], "continue");
+        let (action, ..) = reply(&row(&Hit { session: "a1".into(), ..hit() }).preview, "oi").unwrap();
+        assert!(matches!(action, Action::WakeAndSend { session, text } if session == "a1" && text == "oi"));
+        assert!(reply(&row(&Hit { cwd_exists: false, ..hit() }).preview, "oi").is_none());
+        assert!(reply(&Preview::Text("x".into()), "oi").is_none());
+    }
 }

@@ -27,6 +27,7 @@ pub fn run(action: &Action) -> Result<String, String> {
             }
         }
         Action::WakeAndSend { session, text } => wake_and_send(session, text),
+        Action::OrcaChat(chat) => crate::orca::open_chat(chat),
         // Copiar, formulário, recarregar e escrever são tratados na própria interface.
         Action::Copy(_) | Action::Form { .. } | Action::Reload | Action::Settings | Action::Compose => Ok(String::new()),
     }
@@ -170,6 +171,15 @@ pub fn raise_herdr() {
     }
 }
 
+/// Traz a janela do Orca para a frente.
+pub fn raise_orca() {
+    if cfg!(target_os = "macos") {
+        let _ = command("open").args(["-b", "com.stablyai.orca"]).status();
+    } else {
+        let _ = command("hyprctl").args(["dispatch", r#"hl.dsp.focus({ window = "class:^(orca|orca-ide)$" })"#]).output();
+    }
+}
+
 /// No Omarchy (Hyprland): foca a janela do Herdr-App (class `herdr-app`). O Hyprland em Lua
 /// (0.57+) pede `hl.dsp.focus`; o formato antigo fica de reserva.
 #[cfg(not(target_os = "macos"))]
@@ -305,59 +315,188 @@ pub fn clean_screen(s: &str) -> String {
 
 /// Últimas mensagens de uma sessão hibernada, do histórico que o Claude guarda em disco.
 pub fn read_transcript(session: &str) -> Result<String, String> {
-    use std::io::{Read, Seek, SeekFrom};
     let root = crate::model::home().join(".claude/projects");
     let name = format!("{session}.jsonl");
-    let mut found = None;
-    if let Ok(dirs) = std::fs::read_dir(&root) {
-        for d in dirs.flatten() {
-            let p = d.path().join(&name);
-            if p.is_file() {
-                found = Some(p);
-                break;
-            }
-        }
-    }
-    let path = found.ok_or(t("O histórico desta sessão não foi encontrado no disco"))?;
-    let mut f = std::fs::File::open(&path).map_err(|e| e.to_string())?;
+    let found = std::fs::read_dir(&root).into_iter().flatten().flatten().map(|d| d.path().join(&name)).find(|p| p.is_file());
+    read_tail(&found.ok_or(t("O histórico desta sessão não foi encontrado no disco"))?)
+}
+
+/// As últimas mensagens de um histórico (lê só o fim do arquivo, que pode ter dezenas de MB).
+fn read_tail(path: &std::path::Path) -> Result<String, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-    let start = len.saturating_sub(1_500_000);
-    f.seek(SeekFrom::Start(start)).map_err(|e| e.to_string())?;
+    f.seek(SeekFrom::Start(len.saturating_sub(1_500_000))).map_err(|e| e.to_string())?;
     let mut buf = Vec::new();
     f.read_to_end(&mut buf).map_err(|e| e.to_string())?;
-    let text = String::from_utf8_lossy(&buf);
-    let mut msgs: Vec<(String, String)> = Vec::new();
-    for line in text.lines() {
-        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
-        let kind = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
-        if kind != "user" && kind != "assistant" {
-            continue;
-        }
-        let content = v.get("message").and_then(|m| m.get("content"));
-        let body = match content {
-            Some(Value::String(t)) => t.clone(),
-            Some(Value::Array(parts)) => parts
-                .iter()
-                .filter(|p| p.get("type").and_then(|x| x.as_str()) == Some("text"))
-                .filter_map(|p| p.get("text").and_then(|x| x.as_str()))
-                .collect::<Vec<_>>()
-                .join("\n"),
-            _ => String::new(),
-        };
-        let body = body.trim();
-        if body.is_empty() || body.starts_with('<') || body.starts_with("Caveat:") {
-            continue;
-        }
-        msgs.push((if kind == "user" { t("Você").into() } else { "Claude".into() }, body.to_string()));
-    }
+    let msgs: Vec<(String, String)> = String::from_utf8_lossy(&buf).lines().filter_map(message).collect();
     if msgs.is_empty() {
         return Ok(t("Nenhuma mensagem de texto no fim do histórico.").into());
     }
-    let tail = &msgs[msgs.len().saturating_sub(10)..];
-    let mut out = String::new();
-    for (who, body) in tail {
-        let body: String = if body.chars().count() > 1800 { format!("{}…", body.chars().take(1800).collect::<String>()) } else { body.clone() };
-        out.push_str(&format!("── {who} ──\n{body}\n\n"));
+    Ok(render(&msgs[msgs.len().saturating_sub(10)..]))
+}
+
+/// Mensagens de uma conversa a partir da que contém o trecho achado (ou as últimas, sem trecho).
+pub fn read_conversation(c: &crate::items::Conversation) -> Result<String, String> {
+    use std::io::BufRead;
+    if let (None, Some(chat)) = (&c.file, &c.chat) {
+        let mut msgs = crate::orca::read_chat(chat, &c.excerpt)?;
+        if let Some(first) = msgs.first_mut() {
+            first.1 = around(&first.1, &c.excerpt);
+        }
+        return Ok(render(&msgs));
     }
-    Ok(out.trim_end().to_string())
+    let Some(path) = c.file.as_deref() else {
+        let text: String = c.excerpt.iter().map(|p| p.0.as_str()).collect();
+        return Ok(tr!("Daqui só dá para ver o trecho encontrado:\n\n{}", text));
+    };
+    if let Some(at) = &c.at {
+        let mut reader = std::io::BufReader::new(std::fs::File::open(path).map_err(|e| e.to_string())?);
+        let stamp = format!("\"timestamp\":\"{at}\"");
+        let (mut line, mut msgs, mut reached) = (Vec::new(), Vec::new(), false);
+        while msgs.len() < 12 && reader.read_until(b'\n', &mut line).map_err(|e| e.to_string())? > 0 {
+            let text = String::from_utf8_lossy(&line);
+            reached = reached || text.contains(&stamp);
+            if reached {
+                msgs.extend(message(&text));
+            }
+            line.clear();
+        }
+        if let Some(first) = msgs.first_mut() {
+            first.1 = around(&first.1, &c.excerpt);
+            return Ok(render(&msgs));
+        }
+    }
+    read_tail(path)
+}
+
+const MAX_BODY: usize = 1800;
+
+/// Uma linha do histórico (Claude ou Codex) → (quem falou, texto), se for mensagem de texto.
+fn message(line: &str) -> Option<(String, String)> {
+    let v = serde_json::from_str::<Value>(line).ok()?;
+    let codex = v.get("payload").filter(|p| p.get("type").and_then(Value::as_str) == Some("message"));
+    let (msg, kind, name) = match codex {
+        Some(p) => (p, p.get("role"), "Codex"),
+        None => (v.get("message")?, v.get("type"), "Claude"),
+    };
+    let user = match kind.and_then(Value::as_str) {
+        Some("user") => true,
+        Some("assistant") => false,
+        _ => return None,
+    };
+    let body = match msg.get("content")? {
+        Value::String(t) => t.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter(|p| matches!(p.get("type").and_then(Value::as_str), Some("text" | "input_text" | "output_text")))
+            .filter_map(|p| p.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => return None,
+    };
+    let body = body.trim();
+    if body.is_empty() || body.starts_with('<') || body.starts_with("Caveat:") {
+        return None;
+    }
+    Some((if user { t("Você").into() } else { name.into() }, body.to_string()))
+}
+
+fn render(msgs: &[(String, String)]) -> String {
+    let mut out = String::new();
+    for (who, body) in msgs {
+        let cut: String = body.chars().take(MAX_BODY).collect();
+        let more = if cut.len() < body.len() { "…" } else { "" };
+        out.push_str(&format!("── {who} ──\n{cut}{more}\n\n"));
+    }
+    out.trim_end().to_string()
+}
+
+/// Mensagem longa: começa pouco antes da palavra achada, para ela não ficar de fora do corte.
+fn around(body: &str, excerpt: &crate::orca::Excerpt) -> String {
+    let Some(i) = excerpt.iter().position(|(_, hit)| *hit) else { return body.to_string() };
+    let word = excerpt[i].0.as_str();
+    // Com as letras que vêm antes no trecho, para achar a ocorrência certa; sem elas, a primeira.
+    let before = i.checked_sub(1).map(|j| excerpt[j].0.trim_start_matches('…')).unwrap_or("");
+    let tail: String = before.chars().skip(before.chars().count().saturating_sub(15)).collect();
+    let pos = body.find(&format!("{tail}{word}")).map(|p| p + tail.len()).or_else(|| body.find(word));
+    let Some(pos) = pos.filter(|p| body[..*p].chars().count() > MAX_BODY / 2) else { return body.to_string() };
+    let back = body[..pos].char_indices().rev().nth(400).map(|(p, _)| p).unwrap_or(0);
+    let start = body[back..pos].find('\n').map(|n| back + n + 1).unwrap_or(back);
+    format!("…{}", &body[start..])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn history(name: &str, lines: &[Value]) -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!("cajado-{}-{name}.jsonl", std::process::id()));
+        std::fs::write(&p, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        p
+    }
+    fn said(kind: &str, at: &str, text: &str) -> Value {
+        json!({"type": kind, "timestamp": at, "message": {"content": [{"type": "text", "text": text}]}})
+    }
+    fn read(name: &str, lines: &[Value], at: Option<&str>, word: &str) -> String {
+        let p = history(name, lines);
+        let excerpt = vec![("…".into(), false), (word.into(), true)];
+        let r = read_conversation(&crate::items::Conversation { session: "s".into(), chat: None, file: Some(p.clone()), at: at.map(String::from), excerpt, reply: crate::items::Reply::No });
+        let _ = std::fs::remove_file(p);
+        r.unwrap()
+    }
+
+    #[test]
+    fn previa_comeca_na_mensagem_do_trecho() {
+        let lines = [
+            said("user", "2026-12-01T10:00:00.000Z", "antes"),
+            json!({"type": "assistant", "timestamp": "2026-12-01T10:01:00.000Z", "message": {"content": [{"type": "thinking", "thinking": "hum"}]}}),
+            said("assistant", "2026-12-01T10:02:00.000Z", "aqui está o cajado"),
+            said("user", "2026-12-01T10:03:00.000Z", "depois"),
+        ];
+        let out = read("trecho", &lines, Some("2026-12-01T10:01:00.000Z"), "cajado");
+        assert!(out.starts_with("── Claude ──\naqui está o cajado"), "{out}");
+        assert!(out.contains("depois") && !out.contains("antes"), "{out}");
+    }
+
+    #[test]
+    fn previa_sem_trecho_mostra_o_fim() {
+        let lines: Vec<Value> = (0..30).map(|i| said("user", "2026-12-01T10:00:00.000Z", &format!("mensagem {i}."))).collect();
+        let out = read("fim", &lines, None, "");
+        assert!(out.contains("mensagem 29.") && !out.contains("mensagem 5."), "{out}");
+    }
+
+    #[test]
+    fn mensagem_longa_e_cortada_em_volta_da_palavra() {
+        let long = format!("{} agulha {}", "palha ".repeat(2000), "feno ".repeat(2000));
+        let out = read("longa", &[said("assistant", "2026-12-01T10:00:00.000Z", &long)], Some("2026-12-01T10:00:00.000Z"), "agulha");
+        assert!(out.contains("agulha"), "a palavra buscada tem de aparecer");
+        assert!(out.chars().count() < 2500, "{} letras", out.chars().count());
+    }
+
+    #[test]
+    fn previa_entende_o_historico_do_codex() {
+        let lines = [json!({"type": "response_item", "timestamp": "2026-12-01T10:00:00.000Z",
+            "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "feito pelo codex"}]}})];
+        let out = read("codex", &lines, None, "");
+        assert!(out.starts_with("── Codex ──\nfeito pelo codex"), "{out}");
+    }
+
+    #[test]
+    fn horario_citado_numa_mensagem_anterior_nao_engana_a_previa() {
+        let at = "2026-12-01T12:00:00.000Z";
+        let mut lines = vec![said("user", "2026-12-01T10:00:00.000Z", &format!("erro em {at}"))];
+        lines.extend((0..20).map(|i| said("assistant", "2026-12-01T11:00:00.000Z", &format!("passo {i}"))));
+        lines.push(said("assistant", at, "aqui está o cajado"));
+        let out = read("citado", &lines, Some(at), "cajado");
+        assert!(out.starts_with("── Claude ──\naqui está o cajado"), "{out}");
+    }
+
+    #[test]
+    fn sem_historico_nem_chat_mostra_ao_menos_o_trecho() {
+        let excerpt = vec![("o ".into(), false), ("cajado".into(), true), (" abre".into(), false)];
+        let c = crate::items::Conversation { session: "s".into(), chat: None, file: None, at: None, excerpt, reply: crate::items::Reply::No };
+        assert!(read_conversation(&c).unwrap().contains("o cajado abre"));
+    }
 }

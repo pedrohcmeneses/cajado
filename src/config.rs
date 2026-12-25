@@ -49,6 +49,9 @@ pub struct Config {
     pub title_model: String,
     /// Idioma da interface: "auto" (o do sistema), "en" ou "pt".
     pub language: String,
+    /// Pastas reservadas (basta parte do caminho): na busca em conversas, o que veio delas aparece
+    /// sem título, sem trecho e sem o nome da subpasta.
+    pub private_folders: Vec<String>,
 }
 
 impl Default for Config {
@@ -61,6 +64,7 @@ impl Default for Config {
             auto_title: true,
             title_model: "haiku".into(),
             language: "auto".into(),
+            private_folders: vec![],
         }
     }
 }
@@ -98,6 +102,12 @@ impl Config {
     /// A outra opção oferecida no menu: pedir permissões, ou YOLO se o modo já pede.
     pub fn alt_mode(&self) -> (&'static str, &'static str) {
         if self.mode().0 == "ask" { (MODES[0].0, t(MODES[0].2)) } else { (MODES[3].0, t(MODES[3].2)) }
+    }
+    /// A pasta reservada (como está na configuração) em que este caminho cai, se cair em alguma.
+    pub fn private_folder(&self, path: &str) -> Option<&str> {
+        use crate::search::fold;
+        let path = fold(path);
+        self.private_folders.iter().map(|f| f.trim()).find(|f| !f.is_empty() && path.contains(&fold(f)))
     }
     pub fn key_label(&self) -> &'static str {
         KEYS.iter().find(|k| k.0 == self.shortcut_key).map(|k| k.1).unwrap_or("'")
@@ -232,5 +242,13 @@ mod tests {
         assert_eq!(get().group_pos("hibernated"), 3);
         assert_eq!(get().claude_argv(), vec!["claude", "--permission-mode", "plan"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pasta_reservada_casa_por_parte_do_caminho() {
+        let c = Config { private_folders: vec![" ".into(), "Clínica".into()], ..Default::default() };
+        assert_eq!(c.private_folder("/Users/x/Documents/CLINICA/Maria da Silva"), Some("Clínica"));
+        assert_eq!(c.private_folder("/Users/x/orca/clinica-v3/eel"), Some("Clínica"));
+        assert_eq!(c.private_folder("/Users/x/Projetos/site"), None, "linha em branco na lista não reserva tudo");
     }
 }

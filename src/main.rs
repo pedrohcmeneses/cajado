@@ -16,6 +16,7 @@ mod i18n_en;
 mod items;
 mod markdown;
 mod model;
+mod orca;
 mod search;
 mod single;
 mod titulo;
@@ -81,6 +82,12 @@ fn main() -> eframe::Result {
             "--ler" => {
                 let alvo = args.get(i + 1).cloned().unwrap_or_default();
                 std::process::exit(ler(&alvo));
+            }
+            // As conversas que a janela mostraria para este texto, uma por linha. Com
+            // `--busca <texto>`, `--rodar` e `--ler` também aceitam a sessão de uma delas.
+            "--conversas" => {
+                let texto = args.get(i + 1).cloned().unwrap_or_default();
+                std::process::exit(conversas(&texto));
             }
             "-h" | "--help" => {
                 println!("{}", i18n::t("cajado [--demo] [--screenshot arquivo.png] [--query texto] [--filtro nome] [--acoes] [--previa] [--ajustes] [--check]"));
@@ -181,6 +188,12 @@ fn check() {
             Err(e) => println!("{}", tr!("prévia de hibernada falhou: {}", e)),
         }
     }
+    if orca::installed() {
+        println!("{}", match orca::indexed() {
+            Ok(n) => tr!("conversas no índice do Orca: {}", n),
+            Err(e) => e,
+        });
+    }
     println!("{}", tr!("Claude novo abre em: {}", items::claude_space(&snap).map(|s| s.name.as_str()).unwrap_or(i18n::t("(space da tela)"))));
     let w = search::words("hibern");
     println!("{}", tr!("busca 'hibern' acha {} itens", built.iter().filter(|i| search::score(&w, &i.title, &i.subtitle, &i.keywords) > 0).count()));
@@ -193,11 +206,38 @@ fn achar_item(alvo: &str) -> Option<items::Item> {
     if let Some(sp) = items.iter().find(|it| it.kind == items::Kind::Space && it.title == alvo) {
         return Some(sp.clone());
     }
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(texto) = args.iter().position(|a| a == "--busca").and_then(|i| args.get(i + 1)) {
+        let hits = orca::search(texto).map_err(|e| eprintln!("{e}")).ok()?;
+        let hit = hits.iter().find(|h| h.session == alvo)?;
+        return Some(items::conversation(hit, &items, &snap, &config::get(), orca::now()));
+    }
     items.into_iter().find(|it| match &it.preview {
         items::Preview::Terminal { id } => id == alvo,
         items::Preview::Hibernated { session } => session == alvo,
+        items::Preview::Conversation(_) => false,
         items::Preview::Text(_) => it.kind == items::Kind::Space && it.title == alvo,
     })
+}
+
+/// `--conversas <texto>`: sessão, etiqueta, título, pasta e o que o Enter faz.
+fn conversas(texto: &str) -> i32 {
+    let snap = model::load_live();
+    let items = items::build(&snap);
+    match orca::search(texto) {
+        Ok(hits) => {
+            for h in &hits {
+                let it = items::conversation(h, &items, &snap, &config::get(), orca::now());
+                let label = it.accessory.as_ref().map(|a| a.0.as_str()).unwrap_or("");
+                println!("{}\t{label}\t{}\t{}\t{}", h.session, it.title, it.subtitle, it.actions[0].label);
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
 }
 
 /// `--rodar <alvo> "<início do rótulo>" [texto] [--sem-foco]`: roda a ação do item como a janela.
@@ -212,11 +252,11 @@ fn rodar(alvo: &str, rotulo: &str, texto: &str, sem_foco: bool) -> i32 {
     };
     let mut action = def.action.clone();
     if matches!(action, items::Action::Compose) {
-        action = match &it.preview {
-            items::Preview::Terminal { id } => items::Action::Send { terminal: id.clone(), text: texto.to_string() },
-            items::Preview::Hibernated { session } => items::Action::WakeAndSend { session: session.clone(), text: texto.to_string() },
-            _ => action,
+        let Some((reply, ..)) = items::reply(&it.preview, texto) else {
+            eprintln!("{}", tr!("não dá para mandar mensagem a “{}”", it.title));
+            return 1;
         };
+        action = reply;
     }
     // Formulário: o texto preenche o primeiro campo obrigatório vazio (como se digitado).
     if let items::Action::Form { cmd, fields, .. } = &action {
@@ -260,6 +300,7 @@ fn ler(alvo: &str) -> i32 {
     let r = match &it.preview {
         items::Preview::Terminal { id } => exec::read_terminal(id),
         items::Preview::Hibernated { session } => exec::read_transcript(session),
+        items::Preview::Conversation(c) => exec::read_conversation(c),
         items::Preview::Text(t) => Ok(t.clone()),
     };
     match r {

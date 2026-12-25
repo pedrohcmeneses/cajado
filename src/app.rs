@@ -6,6 +6,7 @@ use crate::i18n;
 use crate::tr;
 use crate::items::{self, Accent, Action, ActionDef, Badge, FormField, Item, Kind, Preview, Scope, Tone};
 use crate::model::{self, Snapshot};
+use crate::orca;
 use crate::search;
 use eframe::egui::{
     self, text::LayoutJob, Align2, Color32, CornerRadius, FontFamily, FontId, Id, Key, Modifiers, Pos2, Rect, Sense,
@@ -46,6 +47,7 @@ enum Msg {
     Cards(HashMap<String, bool>),
     Done { def: ActionDef, result: Result<String, String> },
     Preview { key: String, result: Result<String, String> },
+    Conversations { query: String, result: Result<Vec<orca::Hit>, String> },
 }
 
 enum Mode {
@@ -60,6 +62,8 @@ enum Mode {
 struct SettingsState {
     draft: crate::config::Config,
     original: crate::config::Config,
+    /// Pastas reservadas como texto, separadas por vírgula.
+    private: String,
     msg: Option<(String, bool)>,
 }
 
@@ -68,7 +72,7 @@ impl SettingsState {
         let c = crate::config::get();
         let mut draft = c.clone();
         draft.group_order = ordered_groups(&c);
-        SettingsState { draft, original: c, msg: None }
+        SettingsState { draft, private: c.private_folders.join(", "), original: c, msg: None }
     }
 }
 
@@ -77,6 +81,10 @@ fn ordered_groups(c: &crate::config::Config) -> Vec<String> {
     let mut g: Vec<&str> = crate::config::GROUPS.to_vec();
     g.sort_by_key(|x| c.group_pos(x));
     g.into_iter().map(String::from).collect()
+}
+
+fn split_folders(text: &str) -> Vec<String> {
+    text.split(',').map(str::trim).filter(|f| !f.is_empty()).map(String::from).collect()
 }
 
 fn group_label(g: &str) -> &'static str {
@@ -114,7 +122,11 @@ impl PreviewState {
         Self { item, key, text, error: None, loading: false, fetched: None, compose: String::new(), raw: false }
     }
     fn is_session(&self) -> bool {
-        matches!(self.item.preview, Preview::Terminal { .. } | Preview::Hibernated { .. })
+        match &self.item.preview {
+            Preview::Terminal { .. } | Preview::Hibernated { .. } => true,
+            Preview::Conversation(c) => c.reply != items::Reply::No,
+            Preview::Text(_) => false,
+        }
     }
     /// O texto é markdown? (a tela ao vivo de um terminal nunca é: já vem desenhada).
     fn is_markdown(&self) -> bool {
@@ -175,6 +187,13 @@ pub struct LauncherApp {
     rows: Vec<Row>,
     counts: HashMap<Kind, usize>,
 
+    /// Busca no texto das conversas (só com o Orca instalado).
+    conv: orca::Search,
+    has_orca: bool,
+    /// Conversas retomadas por esta janela: o Claude leva um instante para aparecer como aberto, e
+    /// retomar de novo abriria duas tabs na mesma conversa.
+    resumed: std::collections::HashSet<String>,
+
     confirm: Option<(String, String)>,
     busy: Option<(String, Instant)>,
     toast: Option<(String, bool, Instant)>,
@@ -210,6 +229,9 @@ impl LauncherApp {
             visible: vec![],
             rows: vec![],
             counts: HashMap::new(),
+            conv: orca::Search::default(),
+            has_orca: demo || orca::installed(),
+            resumed: Default::default(),
             confirm: None,
             busy: None,
             toast: None,
@@ -262,6 +284,43 @@ impl LauncherApp {
         self.cache_key = None;
     }
 
+    fn mark_resumed(&mut self) {
+        for h in self.conv.hits_mut() {
+            if h.place == orca::Place::Closed && self.resumed.contains(&h.session) {
+                h.place = orca::Place::Elsewhere;
+                self.cache_key = None;
+            }
+        }
+    }
+
+    /// Os filtros que o Tab percorre: o de conversas só existe com o Orca instalado.
+    fn scopes(&self) -> Vec<Scope> {
+        Scope::ALL.into_iter().filter(|s| *s != Scope::Conversations || self.has_orca).collect()
+    }
+
+    /// Acompanha a digitação e, quando ela para, pergunta ao Orca fora da janela.
+    fn conversation_tick(&mut self, ctx: &egui::Context) {
+        if !self.has_orca || !self.scope.admits(Kind::Conversation) {
+            return;
+        }
+        let before = self.conv.query.clone();
+        let ask = self.conv.tick(&self.query, Instant::now());
+        if self.conv.query != before {
+            self.cache_key = None;
+        }
+        if let Some(query) = ask {
+            let demo = self.demo;
+            let (tx, repaint) = (self.tx.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let result = if demo { Ok(orca::demo(&query)) } else { orca::search(&query) };
+                let _ = tx.send(Msg::Conversations { query, result });
+                repaint.request_repaint();
+            });
+        } else if self.conv.busy() {
+            ctx.request_repaint_after(orca::WAIT / 4);
+        }
+    }
+
     fn reload(&mut self, ctx: &egui::Context) {
         if self.demo {
             return;
@@ -294,6 +353,12 @@ impl LauncherApp {
                     let snap = std::mem::take(&mut self.snap);
                     self.set_snapshot(snap);
                 }
+                Msg::Conversations { query, result } => {
+                    if self.conv.receive(&query, result) {
+                        self.mark_resumed();
+                        self.cache_key = None;
+                    }
+                }
                 Msg::Preview { key, result } => {
                     if let Mode::Preview(p) = &mut self.mode {
                         if p.key == key {
@@ -312,6 +377,8 @@ impl LauncherApp {
                 Msg::Done { def, result } => {
                     self.busy = None;
                     if result.is_ok() {
+                        self.resumed.extend(self.conv.hits().iter().filter(|h| items::resumes(&def.action, h)).map(|h| h.session.clone()));
+                        self.mark_resumed();
                         let sent = matches!(def.action, Action::Send { .. });
                         let woke = matches!(def.action, Action::WakeAndSend { .. });
                         if let Mode::Preview(p) = &mut self.mode {
@@ -328,7 +395,10 @@ impl LauncherApp {
                     match result {
                         Ok(msg) => {
                             if def.raise {
-                                exec::raise_herdr();
+                                match def.action {
+                                    Action::OrcaChat(_) => exec::raise_orca(),
+                                    _ => exec::raise_herdr(),
+                                }
                             }
                             if def.close_after {
                                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -364,6 +434,9 @@ impl LauncherApp {
         self.counts.clear();
         for it in &self.items {
             *self.counts.entry(it.kind).or_insert(0) += 1;
+        }
+        if let orca::State::Done(hits) = &self.conv.state {
+            self.counts.insert(Kind::Conversation, hits.len());
         }
 
         let mut scored: Vec<(i32, Item)> = Vec::new();
@@ -433,6 +506,24 @@ impl LauncherApp {
             }
         }
 
+        // Conversas: depois de tudo, porque chegam depois (nada muda de lugar sob o Enter). Só com a
+        // lista do Herdr lida: é ela que diz se a conversa está hibernada ou aberta.
+        if self.scope.admits(Kind::Conversation) && !self.items.is_empty() {
+            let already = |h: &orca::Hit| {
+                groups.iter().flat_map(|g| &g.1).any(|(_, it)| match &it.preview {
+                    Preview::Hibernated { session } => *session == h.session,
+                    Preview::Terminal { id } => h.place == orca::Place::Terminal(id.clone()),
+                    _ => false,
+                })
+            };
+            let (cfg, now) = (crate::config::get(), orca::now());
+            let found: Vec<(i32, Item)> =
+                self.conv.hits().iter().filter(|h| !already(h)).map(|h| (0, items::conversation(h, &self.items, &self.snap, &cfg, now))).collect();
+            if !found.is_empty() {
+                groups.push((Kind::Conversation, found));
+            }
+        }
+
         self.visible.clear();
         self.rows.clear();
         for (kind, list) in groups {
@@ -444,6 +535,8 @@ impl LauncherApp {
                     Kind::Agent => 12,
                     _ => 30,
                 }
+            } else if kind == Kind::Conversation {
+                8
             } else {
                 40
             };
@@ -483,7 +576,12 @@ impl LauncherApp {
     /// A tela atual continua aberta enquanto a ação roda? Onde há texto digitado, sim: se der
     /// erro, o texto ainda está lá.
     fn stays_open(&self, action: &Action) -> bool {
-        matches!(self.mode, Mode::Form { .. }) || matches!(action, Action::Send { .. } | Action::WakeAndSend { .. } | Action::Interrupt(_))
+        let writing = match &self.mode {
+            Mode::Form { .. } => true,
+            Mode::Preview(p) => !p.compose.trim().is_empty(),
+            _ => false,
+        };
+        writing || matches!(action, Action::Send { .. } | Action::WakeAndSend { .. } | Action::Interrupt(_))
     }
 
     fn trigger(&mut self, ctx: &egui::Context, def: ActionDef, item_key: String) {
@@ -550,7 +648,12 @@ impl LauncherApp {
     }
 
     fn item_key(it: &Item) -> String {
-        format!("{:?}|{}|{}", it.kind, it.title, it.subtitle)
+        // Conversas podem ter título e pasta iguais (as reservadas sempre têm): vale a sessão.
+        let session = match &it.preview {
+            Preview::Conversation(c) => c.session.as_str(),
+            _ => "",
+        };
+        format!("{:?}|{}|{}|{session}", it.kind, it.title, it.subtitle)
     }
 
     // ------------------------------------------------------------------------------------------
@@ -561,9 +664,9 @@ impl LauncherApp {
     /// repetição chega sem o Ctrl e vira "kkkk" no campo, ou alterna o menu aberto/fechado.
     /// Enquanto a tecla do atalho estiver apertada, só o primeiro toque vale.
     fn swallow_repeats(&mut self, ctx: &egui::Context) {
-        const SHORTCUT_KEYS: [Key; 12] = [
+        const SHORTCUT_KEYS: [Key; 14] = [
             Key::K, Key::Comma, Key::M, Key::Y, Key::R, Key::S, Key::Enter,
-            Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5,
+            Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7,
         ];
         let mut held = self.held_cmd;
         ctx.input_mut(|i| {
@@ -591,6 +694,9 @@ impl LauncherApp {
 
     fn keys(&mut self, ctx: &egui::Context) {
         self.swallow_repeats(ctx);
+        // O Enter vale para o texto que está no campo, não para a lista do quadro anterior.
+        self.conversation_tick(ctx);
+        self.refresh_visible();
         let consume = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
         match &mut self.mode {
             Mode::List => {
@@ -635,9 +741,10 @@ impl LauncherApp {
                 } else if consume(Modifiers::NONE, Key::Tab) {
                     self.cycle_scope(1);
                 }
-                for (i, k) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6].iter().enumerate() {
-                    if consume(Modifiers::COMMAND, *k) {
-                        self.scope = Scope::ALL[i];
+                let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7];
+                for (scope, k) in self.scopes().into_iter().zip(keys) {
+                    if consume(Modifiers::COMMAND, k) {
+                        self.scope = scope;
                         self.selected = 0;
                     }
                 }
@@ -726,19 +833,13 @@ impl LauncherApp {
                 }
                 let cmd_enter = consume(Modifiers::COMMAND, Key::Enter);
                 let enter = consume(Modifiers::NONE, Key::Enter);
-                if enter && !empty && p.is_session() {
-                    let text = p.compose.trim_end().to_string();
-                    let (action, label, busy) = match &p.item.preview {
-                        Preview::Terminal { id, .. } => (Action::Send { terminal: id.clone(), text }, tr!("Mensagem para {}", id), i18n::t("Enviando…").to_string()),
-                        Preview::Hibernated { session, .. } => (
-                            Action::WakeAndSend { session: session.clone(), text },
-                            i18n::t("Acordar e mandar").to_string(),
-                            i18n::t("Acordando e enviando… (pode fechar a janela)").to_string(),
-                        ),
-                        Preview::Text(_) => unreachable!(),
-                    };
+                let reply = items::reply(&p.item.preview, p.compose.trim_end()).filter(|_| enter && !empty);
+                if let Some((action, label, busy)) = reply {
+                    // Retomar abre uma tab: mostra e fecha. Mandar a quem já está aberto: continua aqui.
+                    let opens = matches!(action, Action::Do { .. });
                     let mut def = ActionDef::plain(label, action);
-                    def.close_after = false;
+                    def.close_after = opens;
+                    def.raise = opens;
                     def.busy = busy;
                     let key = p.key.clone();
                     self.trigger(ctx, def, key);
@@ -817,9 +918,9 @@ impl LauncherApp {
     }
 
     fn cycle_scope(&mut self, dir: i32) {
-        let i = Scope::ALL.iter().position(|s| *s == self.scope).unwrap_or(0) as i32;
-        let n = Scope::ALL.len() as i32;
-        self.scope = Scope::ALL[((i + dir).rem_euclid(n)) as usize];
+        let scopes = self.scopes();
+        let i = scopes.iter().position(|s| *s == self.scope).unwrap_or(0) as i32;
+        self.scope = scopes[((i + dir).rem_euclid(scopes.len() as i32)) as usize];
         self.selected = 0;
         self.scroll_to_sel = true;
     }
@@ -940,7 +1041,7 @@ impl LauncherApp {
             }
             return;
         }
-        let hint = if self.loading { i18n::t("Lendo o Herdr…") } else { i18n::t("Buscar sessões hibernadas, agentes, spaces, tabs ou comandos…") };
+        let hint = if self.loading { i18n::t("Lendo o Herdr…") } else if self.has_orca { i18n::t("Buscar sessões, conversas, agentes, spaces, tabs ou comandos…") } else { i18n::t("Buscar sessões hibernadas, agentes, spaces, tabs ou comandos…") };
         let id = Id::new("busca");
         let before = self.query.clone();
         let resp = child.add(
@@ -984,7 +1085,7 @@ impl LauncherApp {
         let rect = Rect::from_min_max(rect.min, Pos2::new(gear.min.x - 4.0, rect.max.y));
         let mut x = rect.min.x + 16.0;
         let y = rect.center().y;
-        for (i, sc) in Scope::ALL.iter().enumerate() {
+        for (i, sc) in self.scopes().iter().enumerate() {
             let count = match sc {
                 Scope::All => None,
                 Scope::Hibernated => self.counts.get(&Kind::Hibernated).copied(),
@@ -992,11 +1093,16 @@ impl LauncherApp {
                 Scope::Spaces => Some(self.counts.get(&Kind::Space).copied().unwrap_or(0) + self.counts.get(&Kind::Recent).copied().unwrap_or(0)),
                 Scope::Tabs => self.counts.get(&Kind::Tab).copied(),
                 Scope::Commands => self.counts.get(&Kind::Command).copied(),
+                Scope::Conversations => self.counts.get(&Kind::Conversation).copied(),
+            };
+            let count = match sc {
+                Scope::Conversations if self.conv.busy() => Some("…".to_string()),
+                _ => count.map(|c| c.to_string()),
             };
             let active = *sc == self.scope;
             let font = FontId::proportional(13.0);
             let label_g = p.layout_no_wrap(sc.label().to_string(), font.clone(), if active { BASE } else { SUBTLE });
-            let count_g = count.map(|c| p.layout_no_wrap(c.to_string(), FontId::proportional(12.0), if active { BASE } else { MUTED }));
+            let count_g = count.map(|c| p.layout_no_wrap(c, FontId::proportional(12.0), if active { BASE } else { MUTED }));
             let w = 20.0 + label_g.size().x + count_g.as_ref().map(|g| g.size().x + 7.0).unwrap_or(0.0);
             let r = Rect::from_center_size(Pos2::new(x + w / 2.0, y), Vec2::new(w, 26.0));
             let resp = ui.interact(r, Id::new(("escopo", i)), Sense::click());
@@ -1022,7 +1128,14 @@ impl LauncherApp {
     fn draw_list(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(8.0, 4.0))));
         if self.visible.is_empty() {
-            let msg = if self.loading {
+            let msg = if self.scope == Scope::Conversations && !self.loading {
+                match &self.conv.state {
+                    orca::State::Idle => i18n::t("Digite ao menos 3 letras para procurar no texto das conversas").to_string(),
+                    orca::State::Waiting(_) | orca::State::Searching => i18n::t("Procurando nas conversas…").to_string(),
+                    orca::State::Failed(e) => e.clone(),
+                    orca::State::Done(_) => tr!("Nenhuma conversa com “{}”", self.query.trim()),
+                }
+            } else if self.loading {
                 i18n::t("Lendo spaces, tabs, agentes e hibernadas…").to_string()
             } else if self.query.is_empty() {
                 i18n::t("Nada aqui. O Herdr está aberto?").to_string()
@@ -1102,7 +1215,7 @@ impl LauncherApp {
             (Preview::Text(_), _) => false,
             (_, None) => true,
             (Preview::Terminal { .. }, Some(t)) => t.elapsed() > Duration::from_millis(1500),
-            (Preview::Hibernated { .. }, Some(_)) => false,
+            (Preview::Hibernated { .. } | Preview::Conversation(_), Some(_)) => false,
         };
         if !due {
             return;
@@ -1116,8 +1229,10 @@ impl LauncherApp {
             let result = match &src {
                 Preview::Terminal { id, .. } if demo => Ok(exec::clean_screen(&demo_screen(id))),
                 Preview::Hibernated { .. } if demo => Ok(demo_transcript()),
+                Preview::Conversation(_) if demo => Ok(demo_conversation()),
                 Preview::Terminal { id, .. } => exec::read_terminal(id),
                 Preview::Hibernated { session, .. } => exec::read_transcript(session),
+                Preview::Conversation(c) => exec::read_conversation(c),
                 Preview::Text(t) => Ok(t.clone()),
             };
             let _ = tx.send(Msg::Preview { key, result });
@@ -1182,7 +1297,12 @@ impl LauncherApp {
             painter.text(text_rect.center(), Align2::CENTER_CENTER, i18n::t("Lendo…"), FontId::proportional(13.0), MUTED);
         } else {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(text_rect));
-            let stick = !matches!(p.item.preview, Preview::Text(_));
+            // Conversa achada pelo texto começa no trecho; as outras, no fim (o mais recente).
+            let stick = match &p.item.preview {
+                Preview::Text(_) => false,
+                Preview::Conversation(c) => c.at.is_none(),
+                _ => true,
+            };
             egui::ScrollArea::vertical()
                 .id_salt(("previa", p.key.as_str()))
                 .auto_shrink([false, false])
@@ -1204,6 +1324,9 @@ impl LauncherApp {
             let cr = Rect::from_min_max(Pos2::new(inner.min.x, inner.max.y - compose_h + 8.0), inner.max);
             let hint = match &p.item.preview {
                 Preview::Hibernated { .. } => i18n::t("Escreva para acordar a sessão e mandar… (enter envia)"),
+                Preview::Conversation(c) if matches!(c.reply, items::Reply::Wake(_)) => i18n::t("Escreva para acordar a sessão e mandar… (enter envia)"),
+                Preview::Conversation(c) if matches!(c.reply, items::Reply::Resume(_)) => i18n::t("Escreva para retomar a conversa e mandar… (enter envia)"),
+                Preview::Conversation(c) if matches!(c.reply, items::Reply::Copy(_)) => i18n::t("Escreva para continuar numa cópia no Herdr… (enter envia)"),
                 _ => i18n::t("Mensagem para esta sessão… (enter envia, shift enter quebra linha)"),
             };
             let frame = egui::Frame::NONE
@@ -1231,7 +1354,9 @@ impl LauncherApp {
 
     fn draw_actions(&mut self, ui: &mut egui::Ui, body: Rect) {
         let Some(it) = self.visible.get(self.selected).cloned() else {
-            self.mode = Mode::List;
+            if !self.conv.busy() {
+                self.mode = Mode::List;
+            }
             return;
         };
         let (sel, filter) = match &mut self.mode {
@@ -1359,6 +1484,7 @@ impl LauncherApp {
     }
 
     fn draw_settings(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let has_orca = self.has_orca;
         let Mode::Settings(st) = &mut self.mode else { return };
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(24.0, 12.0))));
         let (mut save, mut cancel) = (false, false);
@@ -1458,6 +1584,18 @@ impl LauncherApp {
                 ui.label(egui::RichText::new(i18n::t("Modelo")).font(FontId::proportional(13.5)).color(SUBTLE));
                 ui.add_enabled(st.draft.auto_title, egui::TextEdit::singleline(&mut st.draft.title_model).font(FontId::proportional(14.0)).desired_width(120.0));
             });
+
+            if has_orca {
+                head(ui, i18n::t("Pastas reservadas na busca em conversas"));
+                let field = egui::TextEdit::singleline(&mut st.private)
+                    .hint_text(egui::RichText::new(i18n::t("ex. Clientes, Contabilidade")).color(MUTED))
+                    .font(FontId::proportional(14.0))
+                    .desired_width(320.0);
+                if ui.add(field).changed() {
+                    st.draft.private_folders = split_folders(&st.private);
+                }
+                note(ui, i18n::t("Conversas dessas pastas aparecem sem título e sem trecho. Basta parte do nome da pasta."));
+            }
 
             ui.add_space(12.0);
             ui.horizontal(|ui| {
@@ -1635,6 +1773,8 @@ impl LauncherApp {
                 return match &p.item.preview {
                     Preview::Terminal { .. } => i18n::t("Ao vivo, atualiza sozinho · escreva embaixo para mandar à sessão · ↑↓ trocam de item").into(),
                     Preview::Hibernated { .. } => tr!("Últimas mensagens antes de hibernar{}", md),
+                    Preview::Conversation(c) if c.at.is_some() => tr!("A partir da mensagem encontrada{}", md),
+                    Preview::Conversation(_) => tr!("Últimas mensagens da conversa{}", md),
                     Preview::Text(_) => tr!("Prévia{} · ↑↓ trocam de item · esc fecha", md),
                 };
             }
@@ -1739,7 +1879,16 @@ fn draw_row(ui: &egui::Ui, r: Rect, it: &Item, selected: bool) {
     let tx = br.max.x + 12.0;
     let max_w = (right - tx).max(40.0);
     let tg = elided(ui, &it.title, FontId::proportional(14.5), TEXT, max_w);
-    let sg = elided(ui, &it.subtitle, FontId::proportional(12.0), if selected { SUBTLE } else { MUTED }, max_w);
+    let sub_color = if selected { SUBTLE } else { MUTED };
+    let sg = match &it.preview {
+        Preview::Conversation(c) if !c.excerpt.is_empty() => {
+            let mut parts = vec![(format!("{} · ", it.subtitle), sub_color)];
+            let near = orca::near_hit(&c.excerpt, if max_w < 320.0 { 10 } else { 60 });
+            parts.extend(near.iter().map(|(text, hit)| (text.clone(), if *hit { GOLD } else { sub_color })));
+            elided_parts(ui, &parts, FontId::proportional(12.0), max_w)
+        }
+        _ => elided(ui, &it.subtitle, FontId::proportional(12.0), sub_color, max_w),
+    };
     let total = tg.size().y + 2.0 + sg.size().y;
     let top = inner.center().y - total / 2.0;
     let th = tg.size().y;
@@ -1756,6 +1905,7 @@ enum Glyph {
     Clock,
     Command,
     Plus,
+    Chat,
 }
 
 fn badge_style(b: Badge) -> (Color32, Color32, Glyph) {
@@ -1767,6 +1917,7 @@ fn badge_style(b: Badge) -> (Color32, Color32, Glyph) {
         Badge::Recent => (GOLD.gamma_multiply(0.16), GOLD, Glyph::Clock),
         Badge::Command => (HL_HIGH.gamma_multiply(0.7), SUBTLE, Glyph::Command),
         Badge::Plus => (LOVE.gamma_multiply(0.18), LOVE, Glyph::Plus),
+        Badge::Chat => (GOLD.gamma_multiply(0.16), GOLD, Glyph::Chat),
     }
 }
 
@@ -1817,6 +1968,15 @@ fn draw_glyph(p: &egui::Painter, r: Rect, g: Glyph, c: Color32) {
             p.line_segment([ct + Vec2::new(-5.5, 0.0), ct + Vec2::new(5.5, 0.0)], Stroke::new(2.0, c));
             p.line_segment([ct + Vec2::new(0.0, -5.5), ct + Vec2::new(0.0, 5.5)], Stroke::new(2.0, c));
         }
+        Glyph::Chat => {
+            // balão de fala com duas linhas de texto
+            let b = Rect::from_center_size(ct + Vec2::new(0.0, -1.5), Vec2::new(16.0, 11.5));
+            p.rect_stroke(b, CornerRadius::same(4), st, egui::StrokeKind::Middle);
+            p.line_segment([b.left_bottom() + Vec2::new(4.0, 0.0), b.left_bottom() + Vec2::new(4.0, 4.0)], st);
+            p.line_segment([b.left_bottom() + Vec2::new(4.0, 4.0), b.left_bottom() + Vec2::new(8.0, 0.0)], st);
+            p.line_segment([b.center() + Vec2::new(-4.0, -1.8), b.center() + Vec2::new(4.0, -1.8)], Stroke::new(1.3, c));
+            p.line_segment([b.center() + Vec2::new(-4.0, 1.8), b.center() + Vec2::new(1.5, 1.8)], Stroke::new(1.3, c));
+        }
     }
 }
 
@@ -1844,7 +2004,15 @@ fn accent_color(a: Accent) -> Color32 {
 }
 
 fn elided(ui: &egui::Ui, text: &str, font: FontId, color: Color32, max_w: f32) -> Arc<egui::Galley> {
-    let mut job = LayoutJob::single_section(text.to_string(), TextFormat { font_id: font, color, ..Default::default() });
+    elided_parts(ui, &[(text.to_string(), color)], font, max_w)
+}
+
+/// Uma linha só, em pedaços de cores diferentes, com reticências no fim quando não cabe.
+fn elided_parts(ui: &egui::Ui, parts: &[(String, Color32)], font: FontId, max_w: f32) -> Arc<egui::Galley> {
+    let mut job = LayoutJob::default();
+    for (text, color) in parts {
+        job.append(text, 0.0, TextFormat { font_id: font.clone(), color: *color, ..Default::default() });
+    }
     job.wrap.max_width = max_w;
     job.wrap.max_rows = 1;
     job.wrap.break_anywhere = true;
@@ -1943,6 +2111,13 @@ fn demo_transcript() -> String {
 | Origem | Notas | Situação |\n|---|---|---|\n| Antigo | 1.284 | migradas |\n| Sem data | 3 | revisar |\n\n\
 > Nada foi apagado do banco antigo.\n\n\
 ── Você ──\nÓtimo, amanhã eu reviso as três.").into()
+}
+
+fn demo_conversation() -> String {
+    i18n::t("── Claude ──\nPronto: deixei a luz da sala mais quente depois das 20h e as cenas passaram a trocar sozinhas.\n\n\
+| Horário | Cena | Brilho |\n|---|---|---|\n| 7h | Manhã | 80% |\n| 18h | Fim de tarde | 60% |\n| 20h | Noite | 35% |\n\n\
+── Você ──\nFicou ótimo. E se alguém acender na mão?\n\n\
+── Claude ──\nA cena espera **30 minutos** antes de voltar ao horário.").into()
 }
 
 #[cfg(test)]
@@ -2053,5 +2228,143 @@ mod tests {
         assert!(!app.on_focus(Some(false)), "o erro ainda não foi visto");
         assert!(!app.on_focus(Some(true)));
         assert!(app.on_focus(Some(false)), "visto: volta a fechar ao perder o foco");
+    }
+
+    fn hit(session: &str, title: &str) -> orca::Hit {
+        orca::Hit {
+            agent: "claude".into(),
+            session: session.into(),
+            title: title.into(),
+            cwd: "/Users/demo/Projetos".into(),
+            cwd_exists: true,
+            updated: 0,
+            excerpt: vec![("sala".into(), true)],
+            at: None,
+            resume: None,
+            file: None,
+            chat: None,
+            place: orca::Place::Closed,
+        }
+    }
+
+    /// Digita, espera a pausa e recebe a resposta do Orca, como na janela.
+    fn search_conversations(app: &mut LauncherApp, q: &str, hits: Vec<orca::Hit>) {
+        search_for(app, q);
+        let t0 = Instant::now();
+        app.conv.tick(q, t0);
+        assert_eq!(app.conv.tick(q, t0 + orca::WAIT).as_deref(), Some(q));
+        app.tx.send(Msg::Conversations { query: q.into(), result: Ok(hits) }).unwrap();
+        app.poll(&egui::Context::default());
+        app.refresh_visible();
+    }
+
+    fn keys_of(app: &LauncherApp) -> Vec<String> {
+        app.visible.iter().map(LauncherApp::item_key).collect()
+    }
+
+    fn conversation_titles(app: &LauncherApp) -> Vec<&str> {
+        app.visible.iter().filter(|i| i.kind == Kind::Conversation).map(|i| i.title.as_str()).collect()
+    }
+
+    #[test]
+    fn conversas_chegam_no_fim_sem_mexer_no_que_ja_estava_na_tela() {
+        // Sem o subtítulo: ele cita o modo do Claude, que o teste da configuração troca em paralelo.
+        let rows = |app: &LauncherApp| app.visible.iter().map(|i| (i.kind, i.title.clone())).collect::<Vec<_>>();
+        let mut app = with_hibernated(&["Luz da sala"]);
+        for q in ["sala", "nada no herdr tem isto"] {
+            search_for(&mut app, q);
+            let before = rows(&app);
+            search_conversations(&mut app, q, vec![hit("x1", "Uma"), hit("x2", "Outra")]);
+            assert_eq!(rows(&app)[..before.len()], before[..], "o Enter não pode mudar de alvo sozinho");
+            assert_eq!(conversation_titles(&app), ["Uma", "Outra"], "na ordem do Orca");
+        }
+    }
+
+    #[test]
+    fn conversa_que_ja_aparece_como_hibernada_nao_se_repete() {
+        let mut app = with_hibernated(&["Luz da sala"]);
+        let same = app.snap.hibernated[0].session.clone();
+        search_conversations(&mut app, "sala", vec![hit(&same, "Luz da sala"), hit("x2", "Outra")]);
+        assert_eq!(conversation_titles(&app), ["Outra"]);
+        app.scope = Scope::Conversations;
+        app.refresh_visible();
+        assert_eq!(conversation_titles(&app), ["Luz da sala", "Outra"], "no filtro próprio, aparecem todas");
+    }
+
+    #[test]
+    fn conversas_esperam_a_lista_do_herdr() {
+        let mut app = LauncherApp::blank(true, None);
+        search_conversations(&mut app, "sala", vec![hit("x1", "Uma")]);
+        assert!(app.visible.is_empty(), "sem a lista não dá para saber se a sessão está hibernada");
+        app.set_snapshot(model::load_demo());
+        app.refresh_visible();
+        assert_eq!(conversation_titles(&app), ["Uma"]);
+    }
+
+    #[test]
+    fn filtro_de_conversas_so_existe_com_o_orca() {
+        let mut app = with_hibernated(&["x"]);
+        app.cycle_scope(-1);
+        assert_eq!(app.scope, Scope::Conversations);
+        app.scope = Scope::All;
+        app.has_orca = false;
+        app.cycle_scope(-1);
+        assert_eq!(app.scope, Scope::Commands);
+    }
+
+    #[test]
+    fn mensagem_escrita_na_previa_fica_ate_dar_certo() {
+        let mut app = with_hibernated(&["x"]);
+        app.refresh_visible();
+        let mut p = PreviewState::new(app.visible[0].clone());
+        p.compose = "continue".into();
+        app.mode = Mode::Preview(p);
+        assert!(app.stays_open(&Action::Do { cmd: "tab.new".into(), args: serde_json::json!({}) }));
+    }
+
+    #[test]
+    fn conversas_reservadas_nao_se_confundem_na_previa() {
+        let mut app = with_hibernated(&["x"]);
+        search_conversations(&mut app, "sala", vec![hit("x1", "Mesmo título"), hit("x2", "Mesmo título")]);
+        let keys = keys_of(&app);
+        assert_ne!(keys[keys.len() - 1], keys[keys.len() - 2]);
+    }
+
+    #[test]
+    fn pastas_reservadas_separadas_por_virgula() {
+        assert_eq!(split_folders(" Clientes, ,Contas a pagar ,"), ["Clientes", "Contas a pagar"]);
+        assert!(split_folders("  ").is_empty());
+    }
+
+    #[test]
+    fn enter_vale_para_o_texto_que_esta_no_campo() {
+        let mut app = with_hibernated(&["Luz da sala"]);
+        search_for(&mut app, "orq");
+        app.query = "luz da sala".into(); // digitado neste quadro, com a lista ainda da busca anterior
+        press(&mut app, Key::Enter);
+        let toast = app.toast.map(|t| t.0).unwrap();
+        assert!(toast.contains(i18n::t("Acordar aqui e mostrar")), "{toast}");
+    }
+
+    #[test]
+    fn conversa_recem_retomada_nao_abre_de_novo() {
+        let mut app = with_hibernated(&["x"]);
+        search_conversations(&mut app, "sala", vec![with_history("x1"), with_history("x2")]);
+        app.scope = Scope::Conversations;
+        app.refresh_visible();
+        let resume = app.visible[0].actions.iter().find(|a| !a.close_after && matches!(a.action, Action::Do { .. })).cloned().unwrap();
+        app.tx.send(Msg::Done { def: resume, result: Ok(String::new()) }).unwrap();
+        app.poll(&egui::Context::default());
+        let originals = |app: &LauncherApp| {
+            app.visible.iter().filter(|i| matches!(&i.preview, Preview::Conversation(c) if matches!(c.reply, items::Reply::Resume(_)))).map(|i| i.title.clone()).collect::<Vec<_>>()
+        };
+        app.refresh_visible();
+        assert_eq!(originals(&app), ["x2"]);
+        search_conversations(&mut app, "sala luz", vec![with_history("x1"), with_history("x2")]);
+        assert_eq!(originals(&app), ["x2"], "nem numa busca feita antes de o Claude terminar de abrir");
+    }
+
+    fn with_history(session: &str) -> orca::Hit {
+        orca::Hit { file: Some("/x.jsonl".into()), ..hit(session, session) }
     }
 }

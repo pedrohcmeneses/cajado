@@ -21,6 +21,9 @@ você trocar de tela. Escrito em Rust (eframe/egui), roda no macOS e no Linux (W
   sem nome e, em alguns segundos, uma IA dá a ela um título curto pelo assunto.
 - **Sessões hibernadas** (opcional, ver abaixo): listar, espiar, acordar e acordar já mandando
   uma mensagem.
+- **Busca dentro das conversas antigas** (opcional, precisa do [Orca](https://github.com/stablyai/orca)):
+  a partir de 3 letras, as sessões que citam o texto aparecem abaixo dos resultados do Herdr, com
+  o trecho encontrado. Veja [Busca em conversas](#busca-em-conversas-orca).
 - ⌘K (Ctrl+K no Linux) abre todas as ações do item; Tab troca o filtro. Chamar o Cajado com a janela aberta fecha.
 
 ![Prévia de uma sessão hibernada](docs/pt-BR/cajado-previa.png)
@@ -32,6 +35,8 @@ você trocar de tela. Escrito em Rust (eframe/egui), roda no macOS e no Linux (W
 - Opcional: `claude` (Claude Code) para os títulos automáticos e para abrir sessões.
 - Opcional: `herdr-app-hibernar`, o script que hiberna e acorda sessões do Claude. Sem ele, o
   grupo "Sessões hibernadas" fica vazio e as ações de hibernar não aparecem.
+- Opcional: o Orca, instalado e aberto, para a busca em conversas. Sem ele o grupo não aparece e
+  o resto funciona igual.
 
 ## Instalar
 
@@ -53,12 +58,34 @@ Atalho global:
 
 Detalhes e teclas já verificadas: [atalho/LEIA-ME.md](atalho/LEIA-ME.md).
 
+## Busca em conversas (Orca)
+
+![Busca em conversas](docs/pt-BR/cajado-conversas.png)
+
+O Orca mantém um índice das sessões de agentes do computador (Claude, Codex, Hermes e outros). O
+Cajado pergunta a esse índice o que você digitou e mostra título, pasta, idade e trecho. O grupo
+fica sempre no fim, para um resultado que chega depois nunca mudar o que o Enter faz. O filtro
+"Conversas" (Tab ou ⌘7) mostra só elas.
+
+O que o Enter faz depende da sessão:
+
+| sessão | Enter |
+|---|---|
+| aberta num terminal do Herdr | vai até esse terminal |
+| hibernada | acorda |
+| fechada | retoma numa tab nova do Herdr, na pasta de origem |
+| chat do Orca | abre o chat no Orca; quando o Orca já não consegue, continua numa cópia no Herdr |
+
+Espaço mostra as mensagens em volta do trecho, e dá para responder dali. Conversas das pastas em
+`private_folders` aparecem na lista sem título e sem trecho.
+
 ## Configuração
 
 ![Configurações](docs/pt-BR/cajado-configuracoes.png)
 
 A engrenagem no canto da janela (ou ⌘, / ctrl ,) abre as configurações: a tecla do atalho, como o
-Claude novo abre, o space padrão, a ordem dos grupos, o título automático e o idioma. Elas ficam em
+Claude novo abre, o space padrão, a ordem dos grupos, o título automático, as pastas reservadas e o
+idioma. Elas ficam em
 `~/.config/cajado/config.json` (ou no caminho de `$CAJADO_CONFIG`), que também pode ser editado à
 mão. Modelo em [`config.exemplo.json`](config.exemplo.json):
 
@@ -70,6 +97,7 @@ mão. Modelo em [`config.exemplo.json`](config.exemplo.json):
 | `group_order` | agentes, hibernadas, spaces, tabs, recentes, comandos | ordem dos grupos na lista |
 | `auto_title` | `true` | dar título pelo assunto à tab nova com tarefa |
 | `title_model` | `"haiku"` | modelo do Claude que escreve esse título |
+| `private_folders` | `[]` | pastas cujas conversas aparecem sem título e sem trecho; basta parte do nome da pasta |
 | `language` | `"auto"` | idioma da interface: `auto` (segue o sistema), `en` ou `pt` (português do Brasil) |
 | `ssh_host` | ausente | segunda máquina que o `atualizar.sh` também atualiza por ssh |
 
@@ -98,8 +126,10 @@ copia o código para essa máquina, compila lá e liga o atalho do Hyprland.
 - `cargo test --release`: testes de unidade (markdown, títulos, escolha do idioma e cobertura das traduções).
 - `cajado --demo --screenshot arquivo.png`: foto com dados de exemplo, sem tocar no Herdr real
   (`--query`, `--filtro`, `--acoes`, `--previa` montam outros estados).
+- `cajado --conversas <texto>`: faz a busca em conversas e escreve o resultado, sem janela.
 - `tests/falhas.sh`: o que acontece quando algo falha no meio (janela fechada enquanto a sessão
-  acorda, atualização que não compila), com um Herdr de mentira numa pasta temporária.
+  acorda, atualização que não compila, Orca fechado), com um Herdr e um Orca de mentira numa pasta
+  temporária.
 - `tests/e2e.sh`: teste de ponta a ponta contra o Herdr-app real. Cria um space de teste em
   segundo plano, roda as ações de verdade e fecha tudo no fim, sem mexer nos seus spaces.
 

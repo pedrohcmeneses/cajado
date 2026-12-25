@@ -77,5 +77,34 @@ rm "$T/sem-copia"
 confere "tudo certo: termina bem" remota
 confere "sem dizer que os dois foram atualizados" nao grep -q "os dois" "$T/saida"
 
+echo "== 3. busca em conversas com um Orca de mentira"
+rm -f "$T/recusa"
+mkdir -p "$C/projeto" "$C/Clinica/Maria da Silva"
+cat > "$T/resposta" <<EOS
+{"ok":true,"result":{"hits":[
+ {"agent":"claude","sessionId":"livre","title":"Atalho","cwd":"$C/projeto","updatedAt":"2026-12-07T01:19:29.057Z","evidence":{"snippet":"o [[cajado]] abre","role":"user","timestamp":"2026-12-07T01:00:55.756Z"},"resumeCommand":"x","source":{"filePath":"$T/livre.jsonl"}},
+ {"agent":"claude","sessionId":"s1","title":"Teste","cwd":"/tmp","updatedAt":"2026-12-07T01:19:29.057Z"},
+ {"agent":"claude","sessionId":"clinica","title":"Consulta de Maria","cwd":"$C/Clinica/Maria da Silva","updatedAt":"2026-12-07T01:19:29.057Z","evidence":{"snippet":"[[Maria]] disse"}}
+]}}
+EOS
+echo '{"type":"user","timestamp":"2026-12-07T01:00:55.756Z","message":{"content":"como o cajado abre?"}}' > "$T/livre.jsonl"
+echo '{"private_folders":["Clínica"],"claude_mode":"ask"}' > "$T/config.json"
+for n in orca orca-ide; do programa "$B" $n <<<"cat '$T/resposta'"; done
+programa "$B" herdr-app <<EOS
+case "\$1" in commands) echo "[]";; do) printf '%s' "\$3" > "$T/tab"; echo '{"tab":"tb1"}';; *) echo "{}";; esac
+EOS
+busca() { env HOME="$C" CAJADO_LANG=pt CAJADO_CONFIG="$T/config.json" "$L" "$@"; }
+busca --conversas "cajado" > "$T/saida" 2>&1
+confere "conversa fechada: Enter retoma" grep -q $'^livre\t.*\tRetomar no Herdr$' "$T/saida"
+confere "hibernada: Enter acorda" grep -q $'^s1\thibernada.*\tAcordar' "$T/saida"
+confere "pasta reservada: nada do paciente na linha" nao grep -q "Maria" "$T/saida"
+busca --rodar livre "Ler a conversa" $'segunda\n"linha"' --busca cajado > /dev/null
+confere "mensagem na prévia: retoma a sessão certa" [ "$(jq -c .argv "$T/tab" 2>/dev/null)" = '["claude","--resume","livre"]' ]
+confere "e leva o texto inteiro" [ "$(jq -r .task "$T/tab" 2>/dev/null)" = $'segunda\n"linha"' ]
+confere "a prévia lê a mensagem do trecho" grep -q "como o cajado abre" <(busca --ler livre --busca cajado)
+echo '{"ok":false,"error":{"code":"runtime_unavailable","message":"Orca is not running"}}' > "$T/resposta"
+confere "Orca fechado: falha" nao busca --conversas "cajado" 2> "$T/saida"
+confere "e diz o que fazer" grep -q "O Orca está fechado" "$T/saida"
+
 printf '\n%d certos, %d falharam\n' "$ok" "$falhou"
 [ "$falhou" -eq 0 ]

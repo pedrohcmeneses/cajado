@@ -57,10 +57,11 @@ espera_tela "$T" "bypass" 60 && certo "Claude pronto e prévia lida ($("$L" --le
   || errado "a prévia não mostrou o Claude"
 sleep 3
 
+# As respostas esperadas são contas: o número não aparece no pedido e o modelo não tem como variar.
 passo "3. mandar mensagem (ação “Mandar mensagem…” do item)"
-"$L" --rodar "$T" "Mandar mensagem" "Responda apenas a palavra OK seguida, sem espaço, da palavra LAUNCHER." \
+"$L" --rodar "$T" "Mandar mensagem" "Quanto é 1234 mais 4321? Responda só o número, sem ponto." \
   && certo "enviada" || errado "envio recusado"
-espera_tela "$T" "OKLAUNCHER" 90 && certo "a resposta OKLAUNCHER apareceu na prévia" || errado "sem resposta na prévia"
+espera_tela "$T" "5555" 90 && certo "a resposta 5555 apareceu na prévia" || errado "sem resposta na prévia"
 espera_fim "$T"
 
 passo "4. interromper o turno"
@@ -100,27 +101,27 @@ passo "6. hibernar (ação “Hibernar” do item)"
 "$L" --rodar "$T" "Hibernar" && certo "hibernado" || errado "hibernar recusou"
 SESSION=$(jq -r --arg s "$SPACE" '[.entradas[] | select(.space==$s)] | sort_by(.hibernated_at) | last | .session // empty' "$STATE")
 [ -n "$SESSION" ] && certo "entrada no estado: $SESSION" || { errado "sem entrada no estado"; exit 1; }
-"$L" --ler "$SESSION" | grep -q "OKLAUNCHER" && certo "prévia da hibernada traz a conversa" || errado "prévia da hibernada sem a conversa"
+"$L" --ler "$SESSION" | grep -q "5555" && certo "prévia da hibernada traz a conversa" || errado "prévia da hibernada sem a conversa"
 
 passo "7. acordar e mandar mensagem (ação do item hibernado)"
-saida=$("$L" --rodar "$SESSION" "Acordar e mandar" "Responda apenas a palavra ACORDEI seguida, sem espaço, da palavra OK.")
+saida=$("$L" --rodar "$SESSION" "Acordar e mandar" "Quanto é 2100 mais 345? Responda só o número, sem ponto.")
 echo "   $saida"
 T2=$(echo "$saida" | grep -o 'em t[0-9a-z]*' | cut -c4-)
 [ -n "$T2" ] && certo "acordou em $T2" || errado "não acordou"
-[ -n "$T2" ] && { espera_tela "$T2" "ACORDEIOK" 90 && certo "a resposta ACORDEIOK apareceu" || errado "sem resposta depois de acordar"; }
+[ -n "$T2" ] && { espera_tela "$T2" "2445" 90 && certo "a resposta 2445 apareceu" || errado "sem resposta depois de acordar"; }
 jq -e --arg s "$SESSION" '.entradas[$s]' "$STATE" >/dev/null 2>&1 && errado "a sessão continua no estado" || certo "saiu do estado de hibernadas"
 
 passo "8. fechar o Cajado enquanto a sessão acorda: a mensagem chega do mesmo jeito"
 [ -n "$T2" ] && { espera_fim "$T2"; sleep 2; "$L" --rodar "$T2" "Hibernar" >/dev/null || errado "hibernar de novo recusou"; }
 SESSION=$(jq -r --arg s "$SPACE" '[.entradas[] | select(.space==$s)] | sort_by(.hibernated_at) | last | .session // empty' "$STATE")
-"$L" --rodar "$SESSION" "Acordar e mandar" "Responda apenas a palavra FECHEI seguida, sem espaço, da palavra OK." >/dev/null 2>&1 &
+"$L" --rodar "$SESSION" "Acordar e mandar" "Quanto é 3100 mais 578? Responda só o número, sem ponto." >/dev/null 2>&1 &
 janela=$!
 for _ in $(seq 1 50); do pgrep -f -- "--acordar-e-mandar $SESSION" >/dev/null && break; sleep 0.2; done
 kill -TERM "$janela" 2>/dev/null && certo "fechado no meio" || errado "terminou antes de ser fechado"
 chegou=""
 for _ in $(seq 1 90); do
-  for t in $(terminais); do "$L" --ler "$t" 2>/dev/null | grep -q FECHEIOK && { chegou=$t; break 2; }; done
+  for t in $(terminais); do "$L" --ler "$t" 2>/dev/null | grep -q 3678 && { chegou=$t; break 2; }; done
   sleep 1
 done
-[ -n "$chegou" ] && certo "a resposta FECHEIOK apareceu em $chegou" || errado "a mensagem não chegou"
+[ -n "$chegou" ] && certo "a resposta 3678 apareceu em $chegou" || errado "a mensagem não chegou"
 [ "$falhou" -eq 0 ]

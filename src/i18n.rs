@@ -208,6 +208,7 @@ mod tests {
             ("main.rs", include_str!("main.rs")),
             ("markdown.rs", include_str!("markdown.rs")),
             ("model.rs", include_str!("model.rs")),
+            ("orca.rs", include_str!("orca.rs")),
             ("titulo.rs", include_str!("titulo.rs")),
         ] {
             for lit in literais(src) {

@@ -21,6 +21,9 @@ screens. Written in Rust (eframe/egui), runs on macOS and Linux (Wayland/X11).
   unnamed and, a few seconds later, an AI gives it a short title based on the subject.
 - **Hibernated sessions** (optional, see below): list, peek, wake, and wake while sending a
   message.
+- **Search inside past conversations** (optional, needs [Orca](https://github.com/stablyai/orca)):
+  from 3 letters on, sessions that mention the text show up below the Herdr results, with the
+  matching passage. See [Conversation search](#conversation-search-orca).
 - ⌘K (Ctrl+K on Linux) opens all actions for the item; Tab switches the filter. Calling Cajado while the window is
   open closes it.
 
@@ -33,6 +36,8 @@ screens. Written in Rust (eframe/egui), runs on macOS and Linux (Wayland/X11).
 - Optional: `claude` (Claude Code) for automatic titles and for opening sessions.
 - Optional: `herdr-app-hibernar`, the script that hibernates and wakes Claude sessions. Without
   it, the "Sessões hibernadas" group stays empty and the hibernate actions do not appear.
+- Optional: Orca, installed and open, for the conversation search. Without it the group does not
+  appear and everything else works the same.
 
 ## Install
 
@@ -54,12 +59,34 @@ Global hotkey:
 
 Details and verified keys: [atalho/LEIA-ME.md](atalho/LEIA-ME.md) (in Portuguese).
 
+## Conversation search (Orca)
+
+![Conversation search](docs/cajado-conversas.png)
+
+Orca keeps an index of the agent sessions on the computer (Claude, Codex, Hermes and others).
+Cajado asks that index for what you typed and shows the title, folder, age and passage. The group
+always comes last, so a result that arrives late never changes what Enter does. The
+"Conversations" filter (Tab or ⌘7) shows only them.
+
+What Enter does depends on the session:
+
+| session | Enter |
+|---|---|
+| open in a Herdr terminal | goes to that terminal |
+| hibernated | wakes it |
+| closed | resumes it in a new Herdr tab, in its original folder |
+| Orca chat | opens the chat in Orca; when Orca can no longer open it, continues a copy in Herdr |
+
+Space shows the messages around the passage, and you can reply from there. Conversations from the
+folders in `private_folders` show neither title nor passage in the list.
+
 ## Configuration
 
 ![Settings](docs/cajado-configuracoes.png)
 
 The gear in the window corner (or ⌘, / ctrl ,) opens the settings: the hotkey key, how a new
-Claude opens, the default space, the group order, the automatic title and the language. They are stored in
+Claude opens, the default space, the group order, the automatic title, the private folders and the
+language. They are stored in
 `~/.config/cajado/config.json` (or the path in `$CAJADO_CONFIG`), which can also be edited by
 hand. Template in [`config.exemplo.json`](config.exemplo.json):
 
@@ -71,6 +98,7 @@ hand. Template in [`config.exemplo.json`](config.exemplo.json):
 | `group_order` | agents, hibernated, spaces, tabs, recent, commands | order of the groups in the list |
 | `auto_title` | `true` | title the new tab by subject when it starts with a task |
 | `title_model` | `"haiku"` | Claude model that writes that title |
+| `private_folders` | `[]` | folders whose conversations appear without title and passage; part of the folder name is enough |
 | `language` | `"auto"` | interface language: `auto` (follows the system), `en` or `pt` (Brazilian Portuguese) |
 | `ssh_host` | absent | second machine that `atualizar.sh` also updates over ssh |
 
@@ -99,8 +127,9 @@ also copies the code to that machine, builds there and wires the Hyprland hotkey
 - `cargo test --release`: unit tests (markdown, titles, language choice and translation coverage).
 - `cajado --demo --screenshot file.png`: screenshot with sample data, without touching the real
   Herdr (`--query`, `--filtro`, `--acoes`, `--previa` build other states).
+- `cajado --conversas <text>`: runs the conversation search and prints the result, without a window.
 - `tests/falhas.sh`: what happens when something fails halfway (window closed while a session wakes,
-  failed update), against a fake Herdr in a temporary folder.
+  failed update, Orca closed), against a fake Herdr and a fake Orca in a temporary folder.
 - `tests/e2e.sh`: end-to-end test against the real Herdr-app. Creates a test space in the
   background, runs the real actions and closes everything at the end, without touching your spaces.
 
